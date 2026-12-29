@@ -259,6 +259,13 @@ fn an_archive_with_rows_of_no_store_is_refused() {
              INSERT INTO group_map SELECT i + 1, 'oidc', '{ISSUER}', 'line ' || i, 'g-1' FROM n"
         )
     };
+    // The first one has lines before. The line of the directory is of another kind, so it takes no place.
+    let providers = |last: usize| {
+        format!(
+            "WITH RECURSIVE n (i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < {last})
+             INSERT INTO group_map SELECT 1000 + i, 'oidc', 'https://p-' || i || '.example', 'one', 'g-1' FROM n"
+        )
+    };
     // Bob has two of them.
     let links = |last: usize| {
         format!(
@@ -313,6 +320,12 @@ fn an_archive_with_rows_of_no_store_is_refused() {
             "257 lines of an issuer",
             lines(257),
             Some("257 lines of the map"),
+        ),
+        ("16 providers with lines", providers(16), None),
+        (
+            "17 providers with lines",
+            providers(17),
+            Some("17 login providers with lines"),
         ),
         (
             "40 groups by hand and the same from outside",

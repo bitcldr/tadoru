@@ -1178,7 +1178,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 9, "the calls of the page with a proof");
+        assert_eq!(seen, 10, "the calls of the page with a proof");
         let rows = crate::guard::ROUTES.iter();
         let rows: Vec<_> = rows
             .filter(|route| route.session_alone && route.header_proof)

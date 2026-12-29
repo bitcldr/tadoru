@@ -64,7 +64,7 @@ fn decimal(text: &str) -> Option<u64> {
 }
 
 /// The value of one lowercase hexadecimal digit.
-fn nibble(digit: u8) -> Option<u8> {
+pub(crate) fn nibble(digit: u8) -> Option<u8> {
     match digit {
         b'0'..=b'9' => Some(digit - b'0'),
         b'a'..=b'f' => Some(digit - b'a' + 10),

@@ -41,6 +41,7 @@ fn a_session_alone_calls_the_changes_with_a_proof() {
         alone,
         [
             (Method::PATCH, "/api/sign-in-settings"),
+            (Method::PUT, "/api/sign-in-settings/groups"),
             (Method::POST, "/api/tokens"),
             (Method::POST, "/api/accounts/{account}/tokens"),
             (Method::POST, "/api/accounts/{account}/recovery-codes"),

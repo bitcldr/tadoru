@@ -4,15 +4,15 @@
 //! administrator. A change also names the version of the lines that its caller read. Otherwise a page that stood open
 //! brings back a line that another administrator removed.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ring::digest;
 use rusqlite::{Connection, Transaction, params};
 use tadoru_core::{Acting, UnixSeconds};
 
-use super::super::groups::{Holder, name_of, snapshot};
+use super::super::groups::{Holder, gives_admin, name_of, snapshot};
 use super::super::{AccountAction, AuthStore, MAX_TEXT, PasswordWrite, PersonProved, write_change};
-use super::{MAX_LINES_OF_ISSUER, SOURCE};
+use super::{MAX_ISSUERS_WITH_LINES, MAX_LINES_OF_ISSUER, SOURCE};
 use crate::error::StoreError;
 
 #[cfg(test)]
@@ -42,11 +42,21 @@ pub struct MapLine {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MapVersion(pub [u8; 32]);
 
+/// A line of the map as a read found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MappedLine {
+    pub line: MapLine,
+    /// The name of the group of this server.
+    pub name: String,
+    /// Whether that group makes its members administrators. A role that this build does not know counts as one.
+    pub gives_admin: bool,
+}
+
 /// The map of one issuer, as one read found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupMap {
-    /// Each line with the name of its group of this server, in the order of the numbers of the lines.
-    pub lines: Vec<(MapLine, String)>,
+    /// In the order of the numbers of the lines.
+    pub lines: Vec<MappedLine>,
     pub version: MapVersion,
 }
 
@@ -54,14 +64,21 @@ pub struct GroupMap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum MapSet {
-    /// The map of the issuer is the new one.
-    Applied { added: usize, removed: usize },
-    /// A map changed since the caller read it. Nothing changed, and the proof is as it was.
+    /// The map of the issuer is the new one, which the same transaction read.
+    Applied {
+        added: usize,
+        removed: usize,
+        map: GroupMap,
+    },
+    /// A map changed since the caller read it, or a group of a line now gives something else than the caller saw.
+    /// Nothing changed, and the proof is as it was.
     Moved,
     /// No group of this server has this id. Nothing changed.
     MissingGroup(String),
     /// More lines than an issuer can have. Nothing changed.
     TooMany,
+    /// The issuer has no line, and as many others have lines as there can be. Nothing changed.
+    TooManyIssuers,
     /// The proof does not hold any more, or the person is no administrator. Nothing changed.
     Refused(PasswordWrite),
 }
@@ -89,19 +106,39 @@ impl AuthStore {
         let snapshot = snapshot(&connection)?;
         let stored = lines_of(&snapshot, issuer)?;
         between();
-        Ok(GroupMap {
-            version: version_of(issuer, newest_change(&snapshot)?, &stored),
-            lines: stored
-                .into_iter()
-                .map(|stored| (stored.line, stored.name))
-                .collect(),
-        })
+        shown(&snapshot, issuer, newest_change(&snapshot)?, stored)
+    }
+
+    /// The map of each issuer that has a line, by issuer, and the ones of `also`, which can have none. All of them are
+    /// of one moment.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn group_maps(
+        &self,
+        also: impl IntoIterator<Item = String>,
+    ) -> Result<BTreeMap<String, GroupMap>, StoreError> {
+        let connection = self.locked();
+        let snapshot = snapshot(&connection)?;
+        let newest = newest_change(&snapshot)?;
+        let mut issuers = issuers_of(&snapshot)?;
+        issuers.extend(also);
+        issuers
+            .into_iter()
+            .map(|issuer| {
+                let stored = lines_of(&snapshot, &issuer)?;
+                let map = shown(&snapshot, &issuer, newest, stored)?;
+                Ok((issuer, map))
+            })
+            .collect()
     }
 
     /// Make `new` the map of `issuer`, for the administrator behind `proved`, where no map changed since the read of
-    /// `read`. The lines of another issuer stay. A line that is in both keeps its number and the people who came by it.
-    /// One that goes takes its memberships with it. Nobody gets a group before the next login. Each line that came or
-    /// went has its row in the history of its group.
+    /// `read`. Each line comes with whether its group made an administrator where the caller saw it, so nobody gives
+    /// that role by a line that looked harmless. The lines of another issuer stay. A line that is in both keeps its
+    /// number and the people who came by it. One that goes takes its memberships with it. Nobody gets a group before
+    /// the next login. Each line that came or went has its row in the history of its group.
     ///
     /// # Errors
     ///
@@ -109,14 +146,14 @@ impl AuthStore {
     pub fn set_group_map(
         &self,
         issuer: &str,
-        new: &BTreeSet<MapLine>,
+        new: &BTreeMap<MapLine, bool>,
         read: MapVersion,
         proved: &PersonProved,
         by: &Acting,
         clock: impl Fn() -> UnixSeconds,
     ) -> Result<MapSet, StoreError> {
         fits("the issuer", issuer, MAX_ISSUER)?;
-        for line in new {
+        for line in new.keys() {
             fits(
                 "the name of a group at the provider",
                 &line.remote,
@@ -133,11 +170,24 @@ impl AuthStore {
                 if version_of(issuer, newest_change(transaction)?, &stored) != read {
                     return Ok(MapSet::Moved);
                 }
+                for (line, seen) in new {
+                    if name_of(transaction, Holder::Group(&line.group))?.is_none() {
+                        return Ok(MapSet::MissingGroup(line.group.clone()));
+                    }
+                    if gives_admin(transaction, &line.group)? != *seen {
+                        return Ok(MapSet::Moved);
+                    }
+                }
+                let comes = stored.is_empty() && !new.is_empty();
+                if comes && issuers_of(transaction)?.len() >= MAX_ISSUERS_WITH_LINES {
+                    return Ok(MapSet::TooManyIssuers);
+                }
                 let spent = proved.spend_as_admin(transaction, now)?;
                 if !spent.is_done() {
                     return Ok(MapSet::Refused(spent));
                 }
-                changed(transaction, issuer, (new, &stored), by, now)
+                let new = new.keys().collect();
+                changed(transaction, issuer, (&new, &stored), by, now)
             },
             |set| matches!(set, MapSet::Applied { .. }),
             |_| false,
@@ -149,7 +199,7 @@ impl AuthStore {
 fn changed(
     transaction: &Transaction<'_>,
     issuer: &str,
-    (new, stored): (&BTreeSet<MapLine>, &[Stored]),
+    (new, stored): (&BTreeSet<&MapLine>, &[Stored]),
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<MapSet, StoreError> {
@@ -167,7 +217,7 @@ fn changed(
     };
     let gone: Vec<&Stored> = stored
         .iter()
-        .filter(|stored| !new.contains(&stored.line))
+        .filter(|stored| !new.contains(&&stored.line))
         .collect();
     for stored in &gone {
         transaction
@@ -177,7 +227,7 @@ fn changed(
     }
     let old: BTreeSet<&MapLine> = stored.iter().map(|stored| &stored.line).collect();
     let mut added = 0;
-    for line in new.iter().filter(|line| !old.contains(line)) {
+    for line in new.difference(&old) {
         let Some(name) = name_of(transaction, Holder::Group(&line.group))? else {
             return Ok(MapSet::MissingGroup(line.group.clone()));
         };
@@ -190,10 +240,45 @@ fn changed(
         row(AccountAction::GroupMap, line, &name)?;
         added += 1;
     }
+    let newest = newest_change(transaction)?;
     Ok(MapSet::Applied {
         added,
         removed: gone.len(),
+        map: shown(transaction, issuer, newest, lines_of(transaction, issuer)?)?,
     })
+}
+
+/// The map that `stored` makes, with what each group gives now.
+fn shown(
+    connection: &Connection,
+    issuer: &str,
+    newest: i64,
+    stored: Vec<Stored>,
+) -> Result<GroupMap, StoreError> {
+    let version = version_of(issuer, newest, &stored);
+    let lines = stored.into_iter().map(|stored| {
+        Ok(MappedLine {
+            gives_admin: gives_admin(connection, &stored.line.group)?,
+            line: stored.line,
+            name: stored.name,
+        })
+    });
+    Ok(GroupMap {
+        lines: lines.collect::<Result<_, StoreError>>()?,
+        version,
+    })
+}
+
+/// The issuers that have a line.
+fn issuers_of(connection: &Connection) -> Result<BTreeSet<String>, StoreError> {
+    let failed = |error| StoreError::failed("reading the providers of the map", &error);
+    connection
+        .prepare("SELECT DISTINCT issuer FROM group_map WHERE source = ?1")
+        .map_err(failed)?
+        .query_map([SOURCE], |row| row.get(0))
+        .map_err(failed)?
+        .collect::<Result<_, _>>()
+        .map_err(failed)
 }
 
 /// The lines of `issuer`, in the order of their numbers.

@@ -1,6 +1,6 @@
 //! Who changes the map of a login provider, what a change keeps, and what it leaves alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tadoru_core::Role;
 use tadoru_core::totp::{LoginCode, RecoveryCode};
@@ -18,6 +18,37 @@ fn line(remote: &str, group: &str) -> MapLine {
         remote: remote.to_owned(),
         group: group.to_owned(),
     }
+}
+
+/// How many lines came and went.
+fn did(set: &MapSet) -> Option<(usize, usize)> {
+    match set {
+        MapSet::Applied { added, removed, .. } => Some((*added, *removed)),
+        _ => None,
+    }
+}
+
+/// `new` as a page sends it that shows what each group gives now.
+fn seen(home: &Home, new: &[MapLine]) -> BTreeMap<MapLine, bool> {
+    let connection = home.store.locked();
+    new.iter()
+        .map(|line| (line.clone(), gives_admin(&connection, &line.group).unwrap()))
+        .collect()
+}
+
+/// The person of the session `r-1` with a recovery code that is not used yet.
+fn with_a_code(home: &Home) -> PersonProved {
+    let root = home.root.id.as_str();
+    let code = RecoveryCode::new([5; RecoveryCode::LEN]);
+    put_closed_factor(&home.store, root, Some(NOW)).unwrap();
+    put_recovery_code(&home.store, root, &code).unwrap();
+    let verdict = home
+        .store
+        .check_code(root, &LoginCode::Recovery(code), None, NOW);
+    let Ok(Some(CodeVerdict::Right(checked))) = verdict else {
+        panic!("{verdict:?}");
+    };
+    proved_with("r-1", &home.root, checked)
 }
 
 /// The numbers of the lines of `issuer` by the name at the provider.
@@ -64,7 +95,7 @@ impl<'a> Editor<'a> {
     }
 
     fn set(&self, issuer: &str, new: &[MapLine], read: MapVersion) -> MapSet {
-        let new: BTreeSet<MapLine> = new.iter().cloned().collect();
+        let new = seen(self.home, new);
         self.home
             .store
             .set_group_map(issuer, &new, read, &self.proved, &by(), || NOW)
@@ -87,13 +118,7 @@ fn a_change_of_the_map_writes_the_difference_alone() {
     let change = Editor::new(&home);
     let away = [line("family", &guests)];
     let set = change.set(AWAY, &away, change.version(AWAY));
-    assert_eq!(
-        set,
-        MapSet::Applied {
-            added: 1,
-            removed: 0
-        }
-    );
+    assert_eq!(did(&set), Some((1, 0)));
     let (before, others) = (numbers(&home, HOME), numbers(&home, AWAY));
     let mark = |home: &Home| home.store.account(&home.ada.id).unwrap().unwrap().mark;
     let old_mark = mark(&home);
@@ -103,13 +128,7 @@ fn a_change_of_the_map_writes_the_difference_alone() {
     let family = line(&home.family, &home.family);
     let new = [family, line("Crew É", &crew)];
     let set = change.set(HOME, &new, change.version(HOME));
-    assert_eq!(
-        set,
-        MapSet::Applied {
-            added: 1,
-            removed: 1
-        }
-    );
+    assert_eq!(did(&set), Some((1, 1)));
     let after = numbers(&home, HOME);
     let number = |numbers: &[(String, i64)]| {
         let found = numbers.iter().find(|(remote, _)| *remote == home.family);
@@ -119,15 +138,21 @@ fn a_change_of_the_map_writes_the_difference_alone() {
     assert_eq!(numbers(&home, AWAY), others);
     assert_eq!(home.groups(NOW), ["family"], "a new line waits for a login");
     assert!(mark(&home) == old_mark, "a line is no change of an account");
-    let mut read = home.store.group_map(HOME).unwrap().lines;
-    read.sort();
-    let mut wanted: Vec<_> = new
-        .iter()
-        .cloned()
-        .zip(["family", "crew"].map(str::to_owned))
-        .collect();
-    wanted.sort();
-    assert_eq!(read, wanted);
+    let read = home.store.group_map(HOME).unwrap();
+    let mapped = |line: &MapLine, name: &str, gives_admin| MappedLine {
+        line: line.clone(),
+        name: name.to_owned(),
+        gives_admin,
+    };
+    let wanted = [
+        mapped(&new[0], "family", false),
+        mapped(&new[1], "crew", true),
+    ];
+    assert_eq!(read.lines, wanted);
+    let MapSet::Applied { map, .. } = set else {
+        panic!("{set:?}");
+    };
+    assert_eq!(map, read, "the answer is the map that the next read gives");
 
     let wanted = [
         (AccountAction::GroupMap, "guests", format!("{AWAY} family")),
@@ -141,23 +166,11 @@ fn a_change_of_the_map_writes_the_difference_alone() {
     let wanted = wanted.map(|(word, name, detail)| (word, name.to_owned(), detail));
     assert_eq!(rows(&home), wanted);
     let set = change.set(HOME, &new, change.version(HOME));
-    assert_eq!(
-        set,
-        MapSet::Applied {
-            added: 0,
-            removed: 0
-        }
-    );
+    assert_eq!(did(&set), Some((0, 0)));
     assert_eq!(rows(&home), wanted);
 
     let set = change.set(HOME, &[], change.version(HOME));
-    assert_eq!(
-        set,
-        MapSet::Applied {
-            added: 0,
-            removed: 2
-        }
-    );
+    assert_eq!(did(&set), Some((0, 2)));
     assert_eq!((home.groups(NOW).len(), numbers(&home, AWAY)), (0, others));
 }
 
@@ -234,16 +247,7 @@ fn a_version_does_not_come_back_with_its_lines() {
     let known = rows(&home);
 
     let root = home.root.id.as_str();
-    let code = RecoveryCode::new([5; RecoveryCode::LEN]);
-    put_closed_factor(&home.store, root, Some(NOW)).unwrap();
-    put_recovery_code(&home.store, root, &code).unwrap();
-    let verdict = home
-        .store
-        .check_code(root, &LoginCode::Recovery(code), None, NOW);
-    let Ok(Some(CodeVerdict::Right(checked))) = verdict else {
-        panic!("{verdict:?}");
-    };
-    change.proved = proved_with("r-1", &home.root, checked);
+    change.proved = with_a_code(&home);
     assert_eq!(change.set(AWAY, &first, empty), MapSet::Moved);
     assert_eq!(numbers(&home, AWAY), []);
     assert_eq!(rows(&home), known);
@@ -297,7 +301,7 @@ fn a_version_is_of_one_moment() {
     let change = Editor::new(&home);
     let other = command_store(home.store.path().parent().unwrap()).unwrap();
     let before = home.store.group_map(HOME).unwrap();
-    let new = BTreeSet::from([line("one", &crew)]);
+    let new = seen(&home, &[line("one", &crew)]);
     // The read holds the lock of its store, so the thread takes nothing from it.
     let empty = change.version(AWAY);
     let during = home.store.group_map_with(HOME, || {
@@ -376,7 +380,7 @@ fn each_change_of_the_map_takes_the_proof_of_an_administrator() {
                 "the session ends" => home.sql("DELETE FROM sessions"),
                 _ => now = UnixSeconds::new(NOW.value() + 200 * 86_400),
             }
-            let new: BTreeSet<MapLine> = new.into_iter().collect();
+            let new = seen(&home, &new);
             let set = home
                 .store
                 .set_group_map(HOME, &new, read, &change.proved, &by(), || now);
@@ -415,7 +419,7 @@ fn a_map_that_does_not_fit_changes_nothing() {
     };
     assert_eq!(change.set(HOME, &many(257), read), MapSet::TooMany);
     let refused = |issuer: &str, remote: &str| {
-        let new = BTreeSet::from([line(remote, &home.family)]);
+        let new = seen(&home, &[line(remote, &home.family)]);
         let set = home
             .store
             .set_group_map(issuer, &new, read, &change.proved, &by(), || NOW);
@@ -428,23 +432,103 @@ fn a_map_that_does_not_fit_changes_nothing() {
     assert_eq!((numbers(&home, HOME), rows(&home)), (before, vec![]));
 
     let set = change.set(HOME, &many(256), read);
-    assert_eq!(
-        set,
-        MapSet::Applied {
-            added: 256,
-            removed: 1
-        }
-    );
+    assert_eq!(did(&set), Some((256, 1)));
     let issuer = "i".repeat(2048);
     let longest = line(&"é".repeat(512), &home.family);
     let set = change.set(&issuer, &[longest], change.version(&issuer));
-    assert_eq!(
-        set,
-        MapSet::Applied {
-            added: 1,
-            removed: 0
-        }
-    );
+    assert_eq!(did(&set), Some((1, 0)));
     let detail = rows(&home).pop().unwrap().2;
     assert_eq!(detail, format!("{} {}", "i".repeat(500), "é".repeat(261)));
+}
+
+/// A line gives what its caller saw, or nothing: a group that got the role `admin` after the page was read, and one
+/// that lost it, refuse the whole change, also for a line that was there before. No line comes, and the code of the
+/// person is good for the next try. A role that this build does not know counts as `admin`. Breaks: leave the
+/// comparison out, compare new lines alone, or compare after the code is used.
+#[test]
+fn a_group_that_gives_another_role_since_the_read_changes_nothing() {
+    let home = Home::new();
+    let crew = home.group("crew", Role::Limited);
+    home.session("r-1", &home.root, None);
+    let proved = with_a_code(&home);
+    let set = |new: &BTreeMap<MapLine, bool>, read| {
+        let store = &home.store;
+        let set = store.set_group_map(HOME, new, read, &proved, &by(), || NOW);
+        set.unwrap()
+    };
+    let role = |role| {
+        let changed =
+            home.store
+                .change_account_group(&crew, None, Some(role), Vouch::Host, &by(), NOW);
+        assert!(matches!(changed, Ok(crate::GroupChanged::Applied(_))));
+    };
+    let old = line(&home.family, &home.family);
+    let read = || home.store.group_map(HOME).unwrap().version;
+
+    let harmless = seen(&home, &[old.clone(), line("crew", &crew)]);
+    let before = (numbers(&home, HOME), rows(&home));
+    let version = read();
+    role(Role::Admin);
+    assert_eq!(read(), version, "a role is no change of a map");
+    assert_eq!(set(&harmless, version), MapSet::Moved);
+    home.sql("UPDATE account_groups SET role = 'viceroy' WHERE name = 'crew'");
+    assert_eq!(set(&harmless, version), MapSet::Moved);
+    // No change of the role reads that word, so the test writes it.
+    home.sql("UPDATE account_groups SET role = 'operator' WHERE name = 'crew'");
+    let mut feared = harmless.clone();
+    feared.insert(line("crew", &crew), true);
+    assert_eq!(set(&feared, version), MapSet::Moved);
+    assert_eq!((numbers(&home, HOME), rows(&home)), before);
+    let codes = || home.store.recovery_codes_left(&home.root.id).unwrap();
+    assert_eq!(codes(), 1);
+
+    let done = set(&harmless, version);
+    assert_eq!((did(&done), codes()), (Some((1, 0)), 0));
+    // The line stands now, and its group gets the role after the next read.
+    role(Role::Admin);
+    let kept = set(&harmless, read());
+    assert_eq!(kept, MapSet::Moved, "also a line that stays");
+}
+
+/// Sixteen issuers have lines, and the seventeenth gets none, with the code still good. An issuer of the sixteen
+/// changes its lines, an empty map for another one is fine, and one that lost its last line leaves its place. Break:
+/// a bound that is one off, or one that counts the issuer itself.
+#[test]
+fn a_seventeenth_issuer_gets_no_line() {
+    let home = Home::new();
+    let change = Editor::new(&home);
+    let one = [line("one", &home.family)];
+    let issuer = |n: usize| format!("https://{n}.example");
+    let set = |issuer: &str, new: &[MapLine]| change.set(issuer, new, change.version(issuer));
+    // The store of the tests has a line of the first one.
+    for n in 2..=MAX_ISSUERS_WITH_LINES {
+        assert_eq!(did(&set(&issuer(n), &one)), Some((1, 0)), "{n}");
+    }
+    let known = rows(&home).len();
+    assert_eq!(set(AWAY, &one), MapSet::TooManyIssuers);
+    assert_eq!((numbers(&home, AWAY), rows(&home).len()), (vec![], known));
+    assert_eq!(did(&set(AWAY, &[])), Some((0, 0)));
+    let two = [one[0].clone(), line("two", &home.family)];
+    assert_eq!(did(&set(&issuer(2), &two)), Some((1, 0)));
+    assert_eq!(did(&set(&issuer(2), &[])), Some((0, 2)));
+    assert_eq!(did(&set(AWAY, &one)), Some((1, 0)));
+}
+
+/// The list has each issuer with a line and the one that the caller names, each with the map that a read of it alone
+/// gives. Break: leave out an issuer that has no line, or give the lines of one issuer to another.
+#[test]
+fn the_list_has_the_map_of_each_issuer() {
+    let home = Home::new();
+    let crew = home.group("crew", Role::Admin);
+    let change = Editor::new(&home);
+    let set = change.set(AWAY, &[line("one", &crew)], change.version(AWAY));
+    assert_eq!(did(&set), Some((1, 0)));
+    let alone = |issuer: &str| (issuer.to_owned(), home.store.group_map(issuer).unwrap());
+    let both = BTreeMap::from([alone(HOME), alone(AWAY)]);
+    assert_eq!(home.store.group_maps([]).unwrap(), both);
+    assert_eq!(home.store.group_maps([HOME.to_owned()]).unwrap(), both);
+    let mut three = both;
+    three.extend([alone("https://new.example")]);
+    let listed = home.store.group_maps(["https://new.example".to_owned()]);
+    assert_eq!(listed.unwrap(), three);
 }

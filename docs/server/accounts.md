@@ -254,6 +254,44 @@ login counts too, also when that login gives no right any more. If an account is
 the cause. Remove the link, or take the account out of a group. If a damaged file gives an account
 more than 64 groups, each request of the account answers 500, and the log names the account.
 
+### Groups of a login provider
+
+A provider of OpenID Connect sends the groups of a person with each login. The map says which group there gives which
+group here. This version has no login at a provider yet, so a line of the map gives nobody anything. You can fill the
+map now. An administrator alone reads it:
+
+```bash
+curl -s --unix-socket $S -H "cookie: $JAR" http://localhost/api/sign-in-settings/groups
+```
+
+The answer has each issuer that has a line, and the `issuer` of [`sign-in.toml`](configuration.md#sign-intoml-how-people-sign-in)
+with `in_force` set to `true`. To fill the map of an issuer before you change the file, add `?issuer=` with its address.
+
+`PUT` at the same path sets all lines of one issuer, and the lines of another one stay. It needs
+[your password again](#your-password-again), also where it only takes lines away:
+
+```bash
+curl -s -X PUT --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" -H 'content-type: application/json' \
+  -d '{"issuer": "https://id.example.net/", "version": "3f0c9a7b5d2e4f618091a2b3c4d5e6f73f0c9a7b5d2e4f618091a2b3c4d5e6f7",
+       "lines": [{"remote": "dns-admins", "group": "7de6046c6554b95c", "gives_admin": true}],
+       "proof": {"password": "a long enough passphrase"}}' \
+  http://localhost/api/sign-in-settings/groups
+```
+
+- `remote` is the name of the group at the provider. Each byte counts, also the case and a space. It has 1 to 1,024
+  bytes, and an issuer has 256 lines at most.
+- `group` is the identifier of the group on this server.
+- `gives_admin` is what the read said about that group: whether it makes its members administrators.
+- `version` is the one that the read gave for this issuer.
+
+If somebody changed a map since your read, or if the group gives something else now, the answer is `409 map-changed`.
+Nothing changed then, and your code is still good. Read the map again. Do the same if you do not get an answer.
+
+A new line gives a person the group at the next login. A line that goes takes the group away at once, and no session
+ends. At most 16 issuers have lines. Before you add another one (`409 too-many-issuers`), take away the lines of an old
+one with an empty list. Each line that comes or goes has a row in `GET /api/accounts/history`: `group-map` or
+`group-unmap`.
+
 ## The first administrator
 
 A start with no account writes a one-time setup token, because nobody can use the API yet.
@@ -665,6 +703,7 @@ These changes need it:
 - a group that gets the role `admin`, also one with no member, and a new group with that role
 - a new member of a group with the role `admin`
 - the password of another account, whatever its role is
+- each change of the map of [the groups of a login provider](#groups-of-a-login-provider)
 - another `console_url` in `node.toml`, each `PATCH /api/sign-in-settings`, and a rollback that changes `sign-in.toml`
   or `console_url`, which an administrator alone can make
 

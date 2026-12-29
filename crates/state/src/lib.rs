@@ -69,13 +69,13 @@ pub use auth::{
     Account, AccountAction, AccountChange, AccountCredential, AccountMark, AdministratorLogin,
     Asker, AuthStore, Change, Changed, CodeChecked, CodeVerdict, CodesRenewed, Confirming, Factor,
     FactorBegun, FactorConfirmed, FactorId, FactorOn, FactorRemoved, FactorTaken, FactorsRemoved,
-    GroupMap, LinkRemoved, ListedSession, ListedToken, LogCut, LoginFrom, LoginStands, MapLine,
-    MapSet, MapVersion, NewFactor, NoRandom, NoSeed, NotOpened, NotRedeemed, NotSealed,
-    PasswordChecked, PasswordWrite, PersonProved, ProvedBy, RecoveryCodes, Removed, Replaced,
-    SESSION_ACTS_OF_AN_ACCOUNT, SESSIONS_OF_AN_ACCOUNT, SealKey, SealedSeed, SealingKey,
-    SecondFactor, SeedChecked, SeedWaiting, Session, SessionAct, SessionAction, SessionsEnded,
-    SetUp, Stood, Switched, Token, TokenKind, TokenMade, TokenRevoked, Unproved, Vouch,
-    WaitingSeed, recovery_verifier,
+    GroupMap, LinkRemoved, ListedSession, ListedToken, LogCut, LoginFrom, LoginStands,
+    MAX_ISSUERS_WITH_LINES, MAX_LINES_OF_ISSUER, MapLine, MapSet, MapVersion, MappedLine,
+    NewFactor, NoRandom, NoSeed, NotOpened, NotRedeemed, NotSealed, PasswordChecked, PasswordWrite,
+    PersonProved, ProvedBy, RecoveryCodes, Removed, Replaced, SESSION_ACTS_OF_AN_ACCOUNT,
+    SESSIONS_OF_AN_ACCOUNT, SealKey, SealedSeed, SealingKey, SecondFactor, SeedChecked,
+    SeedWaiting, Session, SessionAct, SessionAction, SessionsEnded, SetUp, Stood, Switched, Token,
+    TokenKind, TokenMade, TokenRevoked, Unproved, Vouch, WaitingSeed, recovery_verifier,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

@@ -131,21 +131,7 @@ async fn running(
     // One snapshot names the revision of the file, of the address of the console and of the tag.
     let snapshot = state.live.snapshot();
     let revision = snapshot.revision.value();
-    let bytes = running_bytes(state, SettingsFile::SignIn, revision).await?;
-    let sign_in = checked(&bytes).ok_or_else(|| {
-        // The reason can hold a part of the file, so neither the log nor the answer has it.
-        tracing::error!(target: "api::routes", file = sign_in::FILE, revision, "a running file does not read");
-        Problem::storage(
-            "The configuration could not be read",
-            format!(
-                "{} of revision {revision} does not read as the file it was checked as. Roll back to a revision \
-                 that verifies, or restore from a backup",
-                sign_in::FILE
-            ),
-        )
-        .into_response()
-    })?;
-    let sign_in = Arc::new(sign_in);
+    let sign_in = Arc::new(running_file(state, revision).await?);
     let client_secret = client_secret(state, &sign_in)
         .await
         .map_err(IntoResponse::into_response)?;
@@ -158,6 +144,24 @@ async fn running(
             client_secret,
         },
     ))
+}
+
+/// The settings of the file in `revision`, which is the one that runs.
+pub(super) async fn running_file(state: &ApiState, revision: u64) -> Result<SignIn, Response> {
+    let bytes = running_bytes(state, SettingsFile::SignIn, revision).await?;
+    checked(&bytes).ok_or_else(|| {
+        // The reason can hold a part of the file, so neither the log nor the answer has it.
+        tracing::error!(target: "api::routes", file = sign_in::FILE, revision, "a running file does not read");
+        Problem::storage(
+            "The configuration could not be read",
+            format!(
+                "{} of revision {revision} does not read as the file it was checked as. Roll back to a revision \
+                 that verifies, or restore from a backup",
+                sign_in::FILE
+            ),
+        )
+        .into_response()
+    })
 }
 
 fn checked(bytes: &[u8]) -> Option<SignIn> {

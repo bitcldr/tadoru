@@ -389,6 +389,10 @@ const LISTS_BODY: usize = settings::MAX_FILE_BYTES as usize;
 /// room to spare. An encoder that writes each character as an escape can pass it.
 const SIGN_IN_BODY: usize = 64 * 1024;
 
+/// The most body of a change of the map of the groups: 256 names of 1,024 octets, also where the encoder escapes each
+/// character that is not ASCII, with the words around them.
+pub(crate) const GROUP_MAP_BODY: usize = 1024 * 1024;
+
 /// The most body of a small change, such as a login or a refresh.
 pub(crate) const SMALL_BODY: usize = 16 * 1024;
 
@@ -576,6 +580,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/node", Needs::view(Section::Node), true),
     read("/api/blocking", Needs::view(Section::Blocking), true),
     read("/api/sign-in-settings", Needs::Admin, false),
+    read("/api/sign-in-settings/groups", Needs::Admin, false),
     read("/api/revisions", Needs::view(Section::History), true),
     read("/api/audit", Needs::view(Section::History), true),
     read(
@@ -705,6 +710,13 @@ pub const ROUTES: &[Route] = &[
         Ledger::Commands,
     )
     .with_header_proof(),
+    person_change(
+        Method::PUT,
+        "/api/sign-in-settings/groups",
+        Needs::Admin,
+        GROUP_MAP_BODY,
+        Ledger::Accounts,
+    ),
     change(
         Method::PATCH,
         "/api/blocking",

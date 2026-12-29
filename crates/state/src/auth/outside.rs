@@ -85,7 +85,10 @@ pub(super) const MIGRATION: &str = "
 const SOURCE: &str = "oidc";
 
 /// The most lines of the map for one issuer.
-const MAX_LINES_OF_ISSUER: usize = 256;
+pub const MAX_LINES_OF_ISSUER: usize = 256;
+
+/// The most issuers with lines of the map: the provider of now, the one that somebody prepares, and those of before.
+pub const MAX_ISSUERS_WITH_LINES: usize = 16;
 
 /// The most links of one account, each to another provider. One for the provider of now, one for a directory, and the
 /// rest for providers of before. Each request of the account reads the memberships of all of them, so this and the
@@ -148,6 +151,14 @@ pub(crate) fn not_of_this_store(
             format!(
                 "SELECT coalesce(max(held), 0) FROM (SELECT count(*) AS held
                  FROM \"{schema}\".group_map GROUP BY source, issuer)"
+            ),
+        ),
+        (
+            "login providers with lines of the map",
+            MAX_ISSUERS_WITH_LINES,
+            format!(
+                "SELECT coalesce(max(held), 0) FROM (SELECT count(DISTINCT issuer) AS held
+                 FROM \"{schema}\".group_map GROUP BY source)"
             ),
         ),
         (

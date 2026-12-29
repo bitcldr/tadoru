@@ -75,6 +75,8 @@ mod second_factor;
 mod session;
 #[path = "routes/sessions.rs"]
 mod sessions;
+#[path = "routes/sign_in_groups.rs"]
+mod sign_in_groups;
 #[path = "routes/sign_in_settings.rs"]
 mod sign_in_settings;
 #[path = "routes/stats.rs"]
@@ -131,6 +133,9 @@ pub use revisions::{RevisionPage, RevisionRow};
 pub use second_factor::{FactorOff, NewRecoveryCodes, ProofAlone};
 pub use session::Login;
 pub use sessions::{SessionList, SessionRow};
+pub use sign_in_groups::{
+    GroupMapLine, GroupMapOfIssuer, GroupMaps, NewGroupMap, NewGroupMapLine, ShownIssuer,
+};
 #[cfg(test)]
 pub(crate) use sign_in_settings::SignInPatch;
 pub use sign_in_settings::{ClientSecretState, SignInSettings};
@@ -308,6 +313,10 @@ pub fn router() -> Router<ApiState> {
                 .patch(sign_in_settings::patch_sign_in_settings),
         )
         .route(
+            "/sign-in-settings/groups",
+            get(sign_in_groups::read_sign_in_groups).put(sign_in_groups::set_sign_in_groups),
+        )
+        .route(
             "/clients",
             get(files::clients)
                 .patch(files::patch_clients)
@@ -426,6 +435,7 @@ const OTHER_PATHS: &[&str] = &[
     "/api/accounts/{account}/tokens",
     "/api/clients",
     "/api/sign-in-settings",
+    "/api/sign-in-settings/groups",
     "/api/clients/check",
     "/api/queries",
     "/api/queries/redact",
@@ -1424,6 +1434,8 @@ pub(crate) fn now_seconds() -> i64 {
         files::replace_clients,
         sign_in_settings::read_sign_in_settings,
         sign_in_settings::patch_sign_in_settings,
+        sign_in_groups::read_sign_in_groups,
+        sign_in_groups::set_sign_in_groups,
         crate::dry_run::check_server,
         crate::dry_run::check_node,
         crate::dry_run::check_blocking,
@@ -1557,6 +1569,11 @@ pub(crate) fn now_seconds() -> i64 {
         settings::raw::SignIn,
         settings::raw::Oidc,
         sign_in_settings::SignInPatch,
+        GroupMaps,
+        GroupMapOfIssuer,
+        GroupMapLine,
+        NewGroupMap,
+        NewGroupMapLine,
         RevisionRow,
         crate::audit::AuditList,
         crate::audit::AuditEntry,

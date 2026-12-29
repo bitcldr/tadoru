@@ -1101,7 +1101,7 @@ fn group_changed(
 
 /// Whether the group `id` makes its members administrators. A role that this build does not know counts as one,
 /// so damage asks for the proof.
-fn gives_admin(connection: &Connection, id: &str) -> Result<bool, StoreError> {
+pub(super) fn gives_admin(connection: &Connection, id: &str) -> Result<bool, StoreError> {
     admin_among(connection, "id = ?1", id)
 }
 

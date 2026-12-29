@@ -2607,7 +2607,8 @@ pub use vouch::{Unproved, Vouch};
 pub(crate) mod outside;
 pub use outside::links::LinkRemoved;
 pub use outside::live::AdministratorLogin;
-pub use outside::map::{GroupMap, MapLine, MapSet, MapVersion};
+pub use outside::map::{GroupMap, MapLine, MapSet, MapVersion, MappedLine};
+pub use outside::{MAX_ISSUERS_WITH_LINES, MAX_LINES_OF_ISSUER};
 pub(crate) mod second_factor;
 pub use second_factor::code::{CodeChecked, CodeVerdict, LoginStands, NoSeed, recovery_verifier};
 pub use second_factor::enroll::{

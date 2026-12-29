@@ -1470,8 +1470,8 @@ fn the_debug_report_and_the_key_import_alone_are_on_the_socket_alone() {
 /// and the own password, the two new API tokens with their password, new recovery codes and the two steps of a second
 /// factor, at 16 KiB each. The removal of a second factor has 17 KiB, the `POST`
 /// of a TSIG key 4 KiB, and the import of a signing key 8 KiB. The change of the sign-in settings has 64 KiB: somebody
-/// can paste a secret of the provider into it. Break: set `wiped` on another row, or take it from one
-/// of these.
+/// can paste a secret of the provider into it. The map of the groups has 1 MiB with its proof. Break: set `wiped` on
+/// another row, or take it from one of these.
 #[test]
 fn the_wiped_bodies_are_those_with_a_secret() {
     let wiped: Vec<_> = ROUTES
@@ -1485,6 +1485,7 @@ fn the_wiped_bodies_are_those_with_a_secret() {
             (Method::POST, "/api/setup", SMALL_BODY),
             (Method::POST, "/api/session", SMALL_BODY),
             (Method::PATCH, "/api/sign-in-settings", 64 * 1024),
+            (Method::PUT, "/api/sign-in-settings/groups", 1024 * 1024),
             (
                 Method::POST,
                 "/api/zones/{id}/signing/keys/import",

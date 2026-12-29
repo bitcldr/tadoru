@@ -2467,6 +2467,111 @@ curl -s -X PATCH --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
 }
 ```
 
+### GET /api/sign-in-settings/groups
+
+Which groups of each login provider give which groups of this server.
+
+The names of the groups at a provider are texts of the provider. A page shows them as text.
+
+Role: `admin`. An API token of an administrator can read them. The local socket needs a credential too.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `issuer` | string | no | An issuer to list also where it has no line and does not run, to fill its map before the change of the settings. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`GroupMaps`](#schema-groupmaps) as `application/json` | The map of each issuer |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The query does not read, or it names `issuer` twice. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The `issuer` of the query is no issuer (`invalid-group-map`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The file of the running revision or the store could not be read |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/sign-in-settings/groups?issuer=https://new.example.net/"
+```
+
+```json
+{
+  "issuers": [
+    {
+      "in_force": true,
+      "issuer": "https://id.example.net/",
+      "lines": [
+        {
+          "gives_admin": true,
+          "group": "7de6046c6554b95c",
+          "name": "admins",
+          "remote": "dns-admins"
+        }
+      ],
+      "version": "3f0c9a7b5d2e4f618091a2b3c4d5e6f73f0c9a7b5d2e4f618091a2b3c4d5e6f7"
+    }
+  ]
+}
+```
+
+### PUT /api/sign-in-settings/groups
+
+Set all lines of the map of one issuer. The lines of another issuer stay.
+
+Nobody gets a group before the next login there. A line that goes takes its group from each person at once, and no
+session ends. The request takes no `Idempotency-Key`: after a lost answer, read the map again. A repeat is 409
+`map-changed` and uses no code.
+
+Role: `admin`, from a session, with `proof` for each change. An API token cannot change the map.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `x-csrf-token` | string | yes | The forgery token from the session, which this route always needs, because it takes a session alone |
+| body | `issuer` | string | yes | The issuer, as `issuer` of `[oidc]` takes it. It can be one that does not run yet. |
+| body | `lines` | array of [`NewGroupMapLine`](#schema-newgroupmapline) | yes | All lines of the issuer, 256 at most, in any order. A line that is left out goes, and an empty list takes each one away. |
+| body | `proof` | [`Proof`](#schema-proof) | no | Your password again, which each change of the map needs. |
+| body | `version` | string | yes | The `version` that the read gave for this issuer. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`GroupMapOfIssuer`](#schema-groupmapofissuer) as `application/json` | The map of this issuer after the change, with its new version |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an administrator, or a session with no forgery token. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | A line names a group that is not there (`no-such-group`), and `setting` is its place, as `lines[3].group` |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A map changed since the read of `version`, or a group gives something else than `gives_admin` says (`map-changed`). Or 16 other issuers have lines (`too-many-issuers`). Nothing changed, and the code is still good |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | An `issuer`, a `version`, a name or a number of lines that this server does not take, or a line that is there twice (`invalid-group-map`), with its place in `setting`. A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have. No password was checked |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many wrong passwords from your address, for your account or for all accounts together. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The running configuration or your account could not be read, or the write failed, and the map stays. Or: the stored password of your account is damaged |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long before its write began, and nothing changed (`out-of-time`). Or: the write did not end in time, and the map can be the new one (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "cookie: $JAR" -H "x-csrf-token: $CSRF" \
+  -H 'content-type: application/json' \
+  -d '{"issuer":"https://id.example.net/","lines":[{"gives_admin":true,"group":"7de6046c6554b95c","remote":"dns-admins"}],"proof":{"code":"123 456","password":"a long enough passphrase"},"version":"3f0c9a7b5d2e4f618091a2b3c4d5e6f73f0c9a7b5d2e4f618091a2b3c4d5e6f7"}' \
+  http://localhost/api/sign-in-settings/groups
+```
+
+```json
+{
+  "in_force": true,
+  "issuer": "https://id.example.net/",
+  "lines": [
+    {
+      "gives_admin": true,
+      "group": "7de6046c6554b95c",
+      "name": "admins",
+      "remote": "dns-admins"
+    }
+  ],
+  "version": "a2b3c4d5e6f73f0c9a7b5d2e4f618091a2b3c4d5e6f73f0c9a7b5d2e4f618091"
+}
+```
+
 ### GET /api/tsig-keys
 
 The TSIG keys of the server, with no secret.
@@ -9178,6 +9283,42 @@ One source of a `403 needs-admin`: its id, and what the change gives that an adm
 | `grant` | [`Grant`](#schema-grant) | yes | What the change gives for it. |
 | `id` | string | yes | The id of the source, as `blocking.toml` names it. |
 
+<a id="schema-groupmapline"></a>
+
+### GroupMapLine
+
+One line of the map: who is in the group `remote` of the provider gets the group `group` of this server.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `gives_admin` | boolean | yes | Whether the group makes its members administrators. A role that this build does not know counts as one. |
+| `group` | string | yes | The identifier of the group of this server. |
+| `name` | string | yes | The name of the group of this server. |
+| `remote` | string | yes | The name of the group at the provider. It is a text of the provider, so show it as text. |
+
+<a id="schema-groupmapofissuer"></a>
+
+### GroupMapOfIssuer
+
+Which group of one login provider gives which group of this server.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `in_force` | boolean | yes | Whether it is the `issuer` of the settings that run, also while the login there is off. The lines of another issuer give nobody anything. |
+| `issuer` | string | yes | The issuer, as the provider writes it. |
+| `lines` | array of [`GroupMapLine`](#schema-groupmapline) | yes | The lines, in the order in which they came. |
+| `version` | string | yes | The version of these lines. Send it back with a change. A change of any map makes the version of each one new. |
+
+<a id="schema-groupmaps"></a>
+
+### GroupMaps
+
+The map of the groups, for each login provider.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `issuers` | array of [`GroupMapOfIssuer`](#schema-groupmapofissuer) | yes | Each issuer that has a line, the `issuer` of the settings that run, and the one that the request names, in the order of their texts. |
+
 <a id="schema-groupmember"></a>
 
 ### GroupMember
@@ -10086,6 +10227,31 @@ The body of `POST /api/account-groups`.
 | `name` | string | yes | By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64 characters. |
 | `proof` | [`Proof`](#schema-proof) | no | Needed where the group gets the role `admin`, because each member is an administrator then. |
 | `role` | [`AccountRole`](#schema-accountrole) | yes | The role that each member has beside its own. `limited` gives nothing by itself. |
+
+<a id="schema-newgroupmap"></a>
+
+### NewGroupMap
+
+The body of `PUT /api/sign-in-settings/groups`: all lines of one issuer. The lines of another one stay.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `issuer` | string | yes | The issuer, as `issuer` of `[oidc]` takes it. It can be one that does not run yet. |
+| `lines` | array of [`NewGroupMapLine`](#schema-newgroupmapline) | yes | All lines of the issuer, 256 at most, in any order. A line that is left out goes, and an empty list takes each one away. |
+| `proof` | [`Proof`](#schema-proof) | no | Your password again, which each change of the map needs. |
+| `version` | string | yes | The `version` that the read gave for this issuer. |
+
+<a id="schema-newgroupmapline"></a>
+
+### NewGroupMapLine
+
+One line of a new map.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `gives_admin` | boolean | yes | What your page showed about the group: whether it makes its members administrators. Where that is not so at the write, nothing changes. |
+| `group` | string | yes | The identifier of the group of this server. |
+| `remote` | string | yes | The name of the group at the provider, 1 to 1,024 bytes. Each byte counts, also a space and the case. |
 
 <a id="schema-newgroupmember"></a>
 

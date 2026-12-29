@@ -3679,6 +3679,62 @@ export type GrantedSource = {
 };
 
 /**
+ * One line of the map: who is in the group `remote` of the provider gets the group `group` of this server.
+ */
+export type GroupMapLine = {
+    /**
+     * Whether the group makes its members administrators. A role that this build does not know counts as one.
+     */
+    gives_admin: boolean;
+    /**
+     * The identifier of the group of this server.
+     */
+    group: string;
+    /**
+     * The name of the group of this server.
+     */
+    name: string;
+    /**
+     * The name of the group at the provider. It is a text of the provider, so show it as text.
+     */
+    remote: string;
+};
+
+/**
+ * Which group of one login provider gives which group of this server.
+ */
+export type GroupMapOfIssuer = {
+    /**
+     * Whether it is the `issuer` of the settings that run, also while the login there is off. The lines of another
+     * issuer give nobody anything.
+     */
+    in_force: boolean;
+    /**
+     * The issuer, as the provider writes it.
+     */
+    issuer: string;
+    /**
+     * The lines, in the order in which they came.
+     */
+    lines: Array<GroupMapLine>;
+    /**
+     * The version of these lines. Send it back with a change. A change of any map makes the version of each one new.
+     */
+    version: string;
+};
+
+/**
+ * The map of the groups, for each login provider.
+ */
+export type GroupMaps = {
+    /**
+     * Each issuer that has a line, the `issuer` of the settings that run, and the one that the request names, in the
+     * order of their texts.
+     */
+    issuers: Array<GroupMapOfIssuer>;
+};
+
+/**
  * An account in a group.
  */
 export type GroupMember = {
@@ -5471,6 +5527,48 @@ export type NewAccountGroup = {
      * The role that each member has beside its own. `limited` gives nothing by itself.
      */
     role: AccountRole;
+};
+
+/**
+ * The body of `PUT /api/sign-in-settings/groups`: all lines of one issuer. The lines of another one stay.
+ */
+export type NewGroupMap = {
+    /**
+     * The issuer, as `issuer` of `[oidc]` takes it. It can be one that does not run yet.
+     */
+    issuer: string;
+    /**
+     * All lines of the issuer, 256 at most, in any order. A line that is left out goes, and an empty list takes
+     * each one away.
+     */
+    lines: Array<NewGroupMapLine>;
+    /**
+     * Your password again, which each change of the map needs.
+     */
+    proof?: Proof;
+    /**
+     * The `version` that the read gave for this issuer.
+     */
+    version: string;
+};
+
+/**
+ * One line of a new map.
+ */
+export type NewGroupMapLine = {
+    /**
+     * What your page showed about the group: whether it makes its members administrators. Where that is not so at the
+     * write, nothing changes.
+     */
+    gives_admin: boolean;
+    /**
+     * The identifier of the group of this server.
+     */
+    group: string;
+    /**
+     * The name of the group at the provider, 1 to 1,024 bytes. Each byte counts, also a space and the case.
+     */
+    remote: string;
 };
 
 /**
@@ -18779,6 +18877,138 @@ export type PatchSignInSettingsResponses = {
 };
 
 export type PatchSignInSettingsResponse = PatchSignInSettingsResponses[keyof PatchSignInSettingsResponses];
+
+export type ReadSignInGroupsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * An issuer to list also where it has no line and does not run, to fill its map before the change of the settings.
+         */
+        issuer?: string;
+    };
+    url: '/api/sign-in-settings/groups';
+};
+
+export type ReadSignInGroupsErrors = {
+    /**
+     * The query does not read, or it names `issuer` twice. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The `issuer` of the query is no issuer (`invalid-group-map`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The file of the running revision or the store could not be read
+     */
+    500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
+};
+
+export type ReadSignInGroupsError = ReadSignInGroupsErrors[keyof ReadSignInGroupsErrors];
+
+export type ReadSignInGroupsResponses = {
+    /**
+     * The map of each issuer
+     */
+    200: GroupMaps;
+};
+
+export type ReadSignInGroupsResponse = ReadSignInGroupsResponses[keyof ReadSignInGroupsResponses];
+
+export type SetSignInGroupsData = {
+    /**
+     * All lines of one issuer, with the version that you read and your password again
+     */
+    body: NewGroupMap;
+    headers: {
+        /**
+         * The forgery token from the session, which this route always needs, because it takes a session alone
+         */
+        'x-csrf-token': string;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/sign-in-settings/groups';
+};
+
+export type SetSignInGroupsErrors = {
+    /**
+     * A body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * The password in `proof` is not the one of your account, which counts as a failed login. Or: your account has a second factor, and `proof` has no code (`code-needed`), or a wrong or a used one (`code-wrong`). Each of these has `setting` set to `proof`. Or: your account changed during the request, or you are no administrator any more, and nothing was written. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    401: Problem;
+    /**
+     * A caller who is not an administrator, or a session with no forgery token. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * A line names a group that is not there (`no-such-group`), and `setting` is its place, as `lines[3].group`
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * A map changed since the read of `version`, or a group gives something else than `gives_admin` says (`map-changed`). Or 16 other issuers have lines (`too-many-issuers`). Nothing changed, and the code is still good
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 1 MiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json`
+     */
+    415: Problem;
+    /**
+     * An `issuer`, a `version`, a name or a number of lines that this server does not take, or a line that is there twice (`invalid-group-map`), with its place in `setting`. A `code` that is no code (`invalid-code`), a field of the wrong type or a field that the body does not have. No password was checked
+     */
+    422: Problem;
+    /**
+     * Too many wrong passwords from your address, for your account or for all accounts together. Or: your account had 10 wrong codes in the last 24 hours, so no code of a phone is judged (`too-many-codes`). `Retry-After` has the wait, and a recovery code works. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    429: Problem;
+    /**
+     * The running configuration or your account could not be read, or the write failed, and the map stays. Or: the stored password of your account is damaged
+     */
+    500: Problem;
+    /**
+     * Too many passwords are being checked at once. Or: the clock of the server is wrong, so no code of a phone is judged (`clock-wrong`). A recovery code works. Or: the request took too long before its write began, and nothing changed (`out-of-time`). Or: the write did not end in time, and the map can be the new one (`still-writing`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type SetSignInGroupsError = SetSignInGroupsErrors[keyof SetSignInGroupsErrors];
+
+export type SetSignInGroupsResponses = {
+    /**
+     * The map of this issuer after the change, with its new version
+     */
+    200: GroupMapOfIssuer;
+};
+
+export type SetSignInGroupsResponse = SetSignInGroupsResponses[keyof SetSignInGroupsResponses];
 
 export type HourlyData = {
     body?: never;

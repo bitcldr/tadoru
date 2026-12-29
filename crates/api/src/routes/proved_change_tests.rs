@@ -11,6 +11,8 @@ use crate::testing::Hold;
 
 #[path = "proved_change_secret_tests.rs"]
 mod secret;
+#[path = "sign_in_groups_tests.rs"]
+mod sign_in_groups;
 #[path = "sign_in_settings_tests.rs"]
 mod sign_in_settings;
 

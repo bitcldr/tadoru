@@ -2291,6 +2291,14 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test that takes a role or a session away between the check of a proof and its use",
             ),
             (
+                "crates/api/src/routes/sign_in_groups.rs",
+                "through ApiState::auth: the map of the groups of a login provider, with the proof of an administrator",
+            ),
+            (
+                "crates/api/src/routes/sign_in_groups_tests.rs",
+                "a test that gives a group another role, and a person a group of a provider",
+            ),
+            (
                 "crates/api/src/routes/sign_in_settings_tests.rs",
                 "a test that gives a person each role, and the one of an administrator by a group",
             ),
