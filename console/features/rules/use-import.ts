@@ -10,6 +10,7 @@ import type { ListImported } from "@/lib/api/rules"
 import type { SentOutcome } from "@/lib/drafts/save"
 import { type CommandCheck, checkCommand, nextPending, nextSend, settled } from "@/lib/drafts/write"
 import { info, saved } from "@/lib/feedback/toast"
+import { startWork } from "@/lib/session/work"
 import { importChange, importPhrase, type ImportRequest, type PendingImport } from "@/features/rules/import"
 
 export type Imports = {
@@ -64,13 +65,16 @@ export function useImport(etag: string | undefined): Imports {
   // command settle the key.
   async function check(): Promise<CommandCheck> {
     const asked = pending
+    const work = startWork()
     // A change that lands runs the actions of a 200 on the cache, in the session of its start.
     const apply = startChange(client)
     const found = await checkCommand(asked, seesHistory ? () => readRevisions(FIRST_PAGE) : null)
     if (asked === null || found.kind === "unknown") return found
     setPending((current) => settled(current, asked))
     if (found.kind === "landed") void apply({ kind: "settings", file: "blocking" })
-    if (found.kind === "landed") toast({ revision: found.revision }, asked.request.into)
+    if (found.kind !== "landed") return found
+    await work.here()
+    toast({ revision: found.revision }, asked.request.into)
     return found
   }
 

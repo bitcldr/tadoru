@@ -14,6 +14,7 @@ import type { Entry } from "@/lib/drafts/list-changes"
 import type { Translate } from "@/lib/feedback/problem-message"
 import { info, saved } from "@/lib/feedback/toast"
 import type { Phrase } from "@/lib/phrase"
+import { startWork } from "@/lib/session/work"
 import { aboutDevices } from "@/features/blocklists/edits"
 import { type Action, actionWords, shownGroups } from "@/features/blocklists/sources"
 import type { Deletes } from "@/features/blocklists/use-delete"
@@ -173,9 +174,11 @@ export function DeleteReview({ entry, deletes, waits, onReadAgain, onClose, onGo
   // closes the review. A refused one shows its reason. Else the line stays.
   function readAgain() {
     setChecking(true)
+    const work = startWork()
     const found = deletes.check()
     onReadAgain()
-    void found.then((answer) => {
+    void found.then(async (answer) => {
+      await work.here()
       setChecking(false)
       if (answer.kind === "landed") {
         deleted(deletedAnswer(id, answer.revision))

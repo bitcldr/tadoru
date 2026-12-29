@@ -56,6 +56,7 @@ import { isAdmin } from "@/lib/session/store"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, entryChanges, refusalAbove, rowsOf } from "@/lib/drafts/lists-draft"
 import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
+import { startWork } from "@/lib/session/work"
 
 const SOURCES = [SOURCE]
 
@@ -185,7 +186,9 @@ export function Blocklists() {
   // byte for byte. A 404 or a 409 no-list-file says that the revision moved,
   // so the page reads both answers again (downloadProblem).
   async function download(id: string) {
+    const work = startWork()
     const result = await readListFile(id)
+    await work.here()
     if (result.ok) return downloadBlob(result.data, `${id}.txt`)
     const { phrase, readAgain } = downloadProblem(result.problem, id)
     stopped(t(phrase.key, phrase.values), result.problem, t)

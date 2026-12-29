@@ -51,6 +51,7 @@ import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
 import { useCan } from "@/hooks/use-can"
 import type { Entry } from "@/lib/drafts/list-changes"
 import { draftOf, type ListsState, refusalAbove, type Row, rowsOf, waitingLists } from "@/lib/drafts/lists-draft"
+import { startWork } from "@/lib/session/work"
 
 // The add button of each tab.
 const ADD: Record<RuleList, string> = { block: "rules.addBlock", allow: "rules.addAllow", regex: "rules.addRegex" }
@@ -307,7 +308,9 @@ export function Rules() {
 function ExportMenu({ edited }: { edited: boolean }) {
   const { t } = useTranslation()
   async function save(list: (typeof EXPORTS)[number]) {
+    const work = startWork()
     const result = await exportEntries(list.list)
+    await work.here()
     if (result.ok) downloadText(result.data, list.file)
     else stopped(t("rules.export.failed"), result.problem, t)
   }

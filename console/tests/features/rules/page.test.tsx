@@ -4,11 +4,12 @@
 // its read failed.
 import assert from "node:assert/strict"
 
-import { screen } from "@testing-library/react"
+import { act, cleanup, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
-import { test } from "vitest"
+import { test, vi } from "vitest"
 
 import { Rules } from "@/features/rules/page"
+import * as session from "@/lib/session/store"
 
 import { english, json, serverTag } from "../../helpers.ts"
 import {
@@ -49,3 +50,31 @@ for (const document of DOCUMENT_READS) {
     assert.deepEqual(items, ["Export blocked names", "Export allowed names"])
   })
 }
+
+test("a file of the last account is not saved in the browser after another account came", async () => {
+  for (const [next, count] of [
+    ["2", 0],
+    ["1", 1],
+  ] as const) {
+    const user = userEvent.setup()
+    const saves = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:names")
+    let release: (answer: Response) => void = () => undefined
+    let asks = 0
+    serve((request, path) => {
+      if (path === "/api/blocking" && request.method === "GET") return json(LISTS, 200, { etag: serverTag(5) })
+      if (!path.endsWith("/export")) return undefined
+      asks += 1
+      return new Promise<Response>((resolve) => (release = resolve))
+    })
+    renderPage(Rules, { route: "rules", at: "/rules/" })
+    await user.click(await screen.findByRole("button", { name: words("rules.export.open") }))
+    await user.click(await screen.findByRole("menuitem", { name: "Export blocked names" }))
+    await waitFor(() => assert.equal(asks, 1))
+    act(() => session.set({ identity: { id: next, user: "next", role: "admin" }, csrf: "token-next" }))
+    release(new Response("ads.example\n", { headers: { "content-type": "text/plain" } }))
+    await act(async () => new Promise((done) => setTimeout(done, 50)))
+    assert.equal(saves.mock.calls.length, count, `account ${next}`)
+    saves.mockRestore()
+    cleanup()
+  }
+})

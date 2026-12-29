@@ -6,13 +6,14 @@
 import assert from "node:assert/strict"
 
 import { QueryClientProvider } from "@tanstack/react-query"
-import { render, screen, waitFor, within } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test, vi } from "vitest"
 
 import { Blocklists } from "@/features/blocklists/page"
 import { keys } from "@/lib/api/keys"
 import { makeQueryClient } from "@/lib/api/query-client"
+import * as session from "@/lib/session/store"
 
 import { type Call, english, headersOf, json, problem, serverTag } from "../../helpers.ts"
 import { address, serve } from "../../page-mocks.tsx"
@@ -357,6 +358,32 @@ test("Read again after an unknown outcome finds the command as activated, and th
   await waitFor(() => assert.equal(puts(calls).length, 2))
   const [first, second] = puts(calls).map((call) => headersOf(call).get("idempotency-key"))
   assert.notEqual(second, first)
+})
+
+// The session of an account, as a login in this or in another tab puts it in the store.
+const loginOf = (id: string, user: string) =>
+  session.set({ identity: { id, user, role: "admin" }, csrf: `token-${id}` })
+
+test("a landed upload that the history names after another account came gives that account no toast", async () => {
+  for (const [next, count] of [
+    ["2", 0],
+    ["1", 1],
+  ] as const) {
+    loginOf("1", "ada")
+    const user = userEvent.setup()
+    let release: (rows: unknown[]) => void = () => undefined
+    const held = new Promise<unknown[]>((resolve) => (release = resolve))
+    const calls = mount([() => problem(500, unsettled)], () => held)
+    const drawer = await unknownUpload(user)
+    await user.click(within(drawer).getByRole("button", { name: word("settings.readAgain") }))
+    await waitFor(() => assert.equal(gets(calls, "/api/revisions").length, 1))
+    act(() => loginOf(next, "next"))
+    release([historyRow("activated")])
+    await act(async () => new Promise((done) => setTimeout(done, 50)))
+    assert.equal(toasts.length, count, `account ${next}`)
+    cleanup()
+    session.clear()
+  }
 })
 
 test("while Read again asks the history, the send is held, and a click sends nothing", async () => {
