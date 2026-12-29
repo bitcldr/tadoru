@@ -690,9 +690,11 @@ fn an_add_past_the_wait_finishes_logs_and_frees_its_permit() {
         let rig = Arc::new(rig().await);
         *kept = rig.actor.clone();
         let (reached, release) = rig.files.faults.hold(Step::Rename);
+        let request = serde_json::json!({"name": "held.example"});
+        let sent = request.to_string();
         let adding = tokio::spawn({
             let rig = Arc::clone(&rig);
-            async move { rig.add(serde_json::json!({"name": "held.example"})).await }
+            async move { rig.add(request).await }
         });
         tokio::time::timeout(DEADLINE, reached)
             .await
@@ -710,8 +712,7 @@ fn an_add_past_the_wait_finishes_logs_and_frees_its_permit() {
         assert!(body.contains("make it again"), "{body}");
         assert_eq!(
             rig.bodies.protected_in_flight(),
-            // The limit of the body of the row, which a wiped body takes whole.
-            4096,
+            sent.len(),
             "the held add keeps the charge of its body past the 503"
         );
         assert_eq!(rig.remove("other.example").await.0, 429);
