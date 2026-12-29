@@ -20,6 +20,10 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
   ],
   ["zones.signing.noRenewal", "The server can make no new signatures in this state of the zone."],
   ["zones.signing.renewalAgain", "The server tries again by itself. The log of the server has the cause in full."],
+  [
+    "zones.signing.keyInSteps",
+    "The key of this zone changes. The steps of that change say what the parent zone needs and when.",
+  ],
   ["zones.signing.emptyTitle", "This zone is not signed"],
   [
     "zones.signing.emptyHelp",

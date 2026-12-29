@@ -1,17 +1,15 @@
 import { RiArrowRightSLine } from "@remixicon/react"
-import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useId, useMemo, useState } from "react"
+import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { PanelSection } from "@/components/feedback/states"
 import { CopyArea } from "@/components/forms/copy-area"
-import { type ColumnClass, DataTable } from "@/components/tables/data-table"
-import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldLabel } from "@/components/ui/field"
-import type { DsLook, DsParts, DsServer, DsView } from "@/features/zones/signing/ds"
+import type { DsLook, DsParts, DsView } from "@/features/zones/signing/ds"
 import { Lines } from "@/features/zones/signing/lines"
+import { ServersTable } from "@/features/zones/signing/servers-table"
 import { textOf } from "@/lib/phrase"
 
 // One DS record: whether it can go to the parent zone, with the record to copy, or what is missing before
@@ -36,7 +34,8 @@ export function DsRecord({ record, one }: { record: DsView; one: boolean }) {
   )
 }
 
-function Parts({ parts }: { parts: DsParts }) {
+// The four values that a registrar asks for one by one.
+export function Parts({ parts }: { parts: DsParts }) {
   const { t } = useTranslation()
   const term = "text-muted-foreground"
   return (
@@ -110,25 +109,13 @@ function Compare({ record }: { record: DsView }) {
   )
 }
 
-type ColumnId = "server" | "origin" | "answer"
-
-// On a phone, the header goes, and each row holds the address, with the other values under it.
-const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
-  server: { cell: "min-w-0 max-md:flex-1" },
-  origin: { cell: "max-md:hidden" },
-  answer: { cell: "max-md:hidden" },
-}
-
-const features = tableFeatures({})
-const helper = createColumnHelper<typeof features, DsServer>()
-
 // The servers that did not confirm at the last look, the worst first, in the order of the server.
 function Look({ look }: { look: DsLook }) {
   const { t } = useTranslation()
   return (
     <div className="flex flex-col gap-2">
       <p>{textOf(look.head, t)}</p>
-      {look.servers.length === 0 ? null : <Servers rows={look.servers} />}
+      {look.servers.length === 0 ? null : <ServersTable rows={look.servers} label={t("zones.signing.ds.lookTitle")} />}
       {look.notes.map((note) => (
         <p key={note.key} className="text-muted-foreground max-w-prose">
           {textOf(note, t)}
@@ -136,45 +123,4 @@ function Look({ look }: { look: DsLook }) {
       ))}
     </div>
   )
-}
-
-function Servers({ rows }: { rows: readonly DsServer[] }) {
-  const { t } = useTranslation()
-  const columns = useMemo(
-    () =>
-      helper.columns([
-        helper.display({
-          id: "server" satisfies ColumnId,
-          header: t("zones.signing.ds.address"),
-          cell: ({ row: { original: row } }) => (
-            <div className="flex flex-col">
-              <span className="font-mono wrap-anywhere">{row.server}</span>
-              <span className="text-muted-foreground flex flex-col md:hidden">
-                <span>
-                  <PhoneLabel text={t("zones.signing.ds.namedBy")} />
-                  {textOf(row.origin, t)}
-                </span>
-                <span>
-                  <PhoneLabel text={t("zones.signing.ds.answer")} />
-                  {textOf(row.answer, t)}
-                </span>
-              </span>
-            </div>
-          ),
-        }),
-        helper.display({
-          id: "origin" satisfies ColumnId,
-          header: t("zones.signing.ds.namedBy"),
-          cell: ({ row }) => textOf(row.original.origin, t),
-        }),
-        helper.display({
-          id: "answer" satisfies ColumnId,
-          header: t("zones.signing.ds.answer"),
-          cell: ({ row }) => textOf(row.original.answer, t),
-        }),
-      ]),
-    [t],
-  )
-  const table = useTable({ features, columns, data: rows as DsServer[], getRowId: (row) => row.id })
-  return <DataTable table={table} label={t("zones.signing.ds.lookTitle")} phone="stack" columns={COLUMN_CLASS} />
 }

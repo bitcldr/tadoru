@@ -182,10 +182,11 @@ export function signingSerials({ serial, source_serial: source }: ZoneSigning): 
 }
 
 // Whether a person can take the text of a key away. Some registrars take the key in place of the DS
-// record, so it follows the DS record: `copy` where the server says that the record can go to the parent
+// record, so it follows the DS record: `steps` where the key changes and the steps say what the parent zone needs,
+// `copy` where the server says that the record can go to the parent
 // zone, `wait` where the record must wait, `other` where the key does not sign the zone, and null for a
 // key that no DS record names.
-export type KeyUse = "copy" | "wait" | "other" | null
+export type KeyUse = "copy" | "wait" | "steps" | "other" | null
 
 // One key of the table and of its panel. `record` is the whole DNSKEY record.
 export type SigningKey = {
@@ -237,10 +238,16 @@ export function canGo(signing: ZoneSigning, { state, tag }: DsRow, now: number):
   return state === "add_now" && (!isEnded(signing, now) || isInPlace(signing, tag))
 }
 
+// Whether the steps of a key change say what to do with a DS record. A text of its own says that the record must
+// wait, and the step of now can ask for that same record.
+export const isInKeyChange = ({ rollover }: ZoneSigning, { wait }: DsRow) =>
+  rollover !== undefined && wait?.reason === "key_change"
+
 // Two keys can have one tag, so each DS record of the tag must be free to go.
 function keyUse(key: ZoneKeyRow, signing: ZoneSigning, isOther: boolean, now: number): KeyUse {
   if (isOther) return "other"
   const records = signing.ds.filter((ds) => ds.tag === key.tag)
   if (records.length === 0) return null
+  if (records.some((ds) => isInKeyChange(signing, ds))) return "steps"
   return records.every((ds) => canGo(signing, ds, now)) ? "copy" : "wait"
 }

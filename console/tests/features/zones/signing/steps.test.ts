@@ -4,12 +4,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import {
-  type EditItem,
-  isInKeyChange,
-  keyChange,
-  type KeyChangeView,
-} from "../../../../features/zones/signing/steps.ts"
+import { type EditItem, keyChange, type KeyChangeView } from "../../../../features/zones/signing/steps.ts"
+import { isInKeyChange } from "../../../../features/zones/signing/view.ts"
 import type { ZoneSigning } from "../../../../lib/api/zone-signing.ts"
 import { formatHourOfDate } from "../../../../lib/format.ts"
 import type { Phrase } from "../../../../lib/phrase.ts"
@@ -85,11 +81,11 @@ const wait = (kind: string, parts: Partial<Wait> = {}): Wait => ({
 })
 const over = (kind: string) => wait(kind, { proved_seconds: 7 * DAY, running: false, over: true })
 
-// The words are in the table of this feature. The names of the origins are those of the last look.
+// The words are in the table of the steps. The names of the origins are those of the last look.
 const WORDS = new Map(ZONE_KEY_STEPS_WORDS)
 const used = new Set<string>()
 function text({ key: name, values }: Phrase): string {
-  if (name.startsWith("zones.signing.ds.origin")) return name
+  if (name.startsWith("zones.signing.ds.")) return name
   const form = values.count === 1 && WORDS.has(`${name}_one`) ? `${name}_one` : name
   const words = WORDS.get(form)
   assert.ok(words, name)
@@ -108,7 +104,7 @@ const itemText = (item: EditItem): string[] => {
     item.kind === "delete"
       ? [text(item.title), ...item.records.map((one) => one.text)]
       : item.known.map((one) => one.text)
-  return [...own, text(item.first), item.proof.text, ...texts(item.notes)]
+  return [...own, text(item.first), item.present.text, ...texts(item.notes)]
 }
 const said = (shown: KeyChangeView): string =>
   [
@@ -126,7 +122,12 @@ const said = (shown: KeyChangeView): string =>
         ]),
     ...(shown.edits === null
       ? []
-      : [...texts(shown.edits.before), ...shown.edits.items.flatMap(itemText), ...texts(shown.edits.after)]),
+      : [
+          text(shown.edits.title),
+          ...texts(shown.edits.before),
+          ...shown.edits.items.flatMap(itemText),
+          ...texts(shown.edits.after),
+        ]),
   ].join("\n")
 
 const ADD = { action: "add", records: [NEW_DS] } as const
@@ -253,7 +254,9 @@ test("a goal, a job or a stage that nobody knows gives no steps", () => {
     assert.match(said(shown), new RegExp(`The server calls it: ${word}\\.`))
   }
   assert.deepEqual(view({ goal: undefined, next: "goal" }).steps, [])
-  assert.doesNotMatch(said(view({ goal: undefined, next: "goal" })), /does not know/)
+  const asks = said(view({ goal: undefined, next: "goal" }))
+  assert.doesNotMatch(asks, /does not know/)
+  assert.match(asks, /Do not change the DS records at the parent zone before that/)
 })
 
 const lineOf = (signing: ZoneSigning, frozen = false) =>
@@ -262,7 +265,11 @@ const lineOf = (signing: ZoneSigning, frozen = false) =>
 test("the lines say what comes, and when the last look ended", () => {
   assert.deepEqual(lineOf(zone({ next: "last_step" })), [[`The last look at the servers ended on ${TIME}.`, null]])
   assert.match(said(view({ next: "version", look: "none", looked_at: undefined })), /not in place yet/)
-  assert.ok(lineOf(zone({ goal: undefined, next: "goal" })).some(([words]) => words === "Choose which key stays."))
+  assert.ok(
+    lineOf(zone({ goal: undefined, next: "goal" })).some(
+      ([words]) => words === "An administrator has to choose which key stays.",
+    ),
+  )
   assert.match(said(view({ failing: true })), /^This step is due, but the last tries failed\./m)
 })
 
@@ -315,23 +322,47 @@ test("a step that the server cannot read says so, and names no choice", () => {
 test("a wait says how much of its time went by", () => {
   const only = (one: Wait, parts: Partial<Rollover> = {}, frozen = false) =>
     texts(viewOf(zone({ next: "waits", ...parts, waits: [one] }), frozen).waits[0]?.lines ?? [])
-  const AT_2 = "The wait for the old DS record is at 2 of 7 days."
+  const AT_2 = "The wait for the DS record that goes is at 2 of 7 days."
   const STANDS = "The time stands still until each server confirms it."
   assert.deepEqual(only(wait("ds")), [AT_2])
   assert.deepEqual(only(wait("ds", { running: false })), [AT_2, STANDS])
-  assert.deepEqual(only(over("ds")), ["The wait for the old DS record is over."])
+  assert.deepEqual(only(over("ds")), ["The wait for the DS record that goes is over."])
   // In a freeze, the line of the freeze says why. Of an older look, nobody knows if the time counts.
   assert.deepEqual(only(wait("ds", { running: false }), {}, true), [AT_2])
   assert.deepEqual(only(wait("ds", { running: false }), { look: "none" }), [AT_2])
   const due = wait("ds", { proved_seconds: 7 * DAY, running: false })
-  const AT_7 = "The wait for the old DS record is at 7 of 7 days."
+  const AT_7 = "The wait for the DS record that goes is at 7 of 7 days."
   assert.deepEqual(only(due), [AT_7, "The time is over. The next look decides."])
   assert.deepEqual(only(due, { look: "stopped" }), [AT_7])
   assert.deepEqual(only(due, {}, true), [AT_7])
   assert.deepEqual(
     only(wait("ds", { needed_seconds: 0, proved_seconds: 0 }), { look: "none" })[0],
-    "The wait for the old DS record is not over.",
+    "The wait for the DS record that goes is not over.",
   )
+})
+
+test("where no look asks the parent, a person starts the wait for the DS record that goes", () => {
+  const linesAt = (parent_kind: ZoneSigning["parent_kind"], running = false) => {
+    const waits = [wait("ds", { running }), wait("dnskey", { running })]
+    return view({ next: "waits", waits }, { parent_kind }).waits.map(({ lines }) => texts(lines).join(" "))
+  }
+  for (const [kind, words] of [
+    ["local_use", /states that your resolvers have the right trust anchors\.$/],
+    ["routed", /states that the parent zone has the right DS records\.$/],
+    ["public", /still until each server confirms it\.$/],
+  ] as const) {
+    assert.match(linesAt(kind)[0] ?? "", words, kind)
+    assert.match(linesAt(kind)[1] ?? "", /still until each server confirms it\./, kind)
+    assert.doesNotMatch(linesAt(kind, true).join(), /states that|stands still/, kind)
+  }
+})
+
+test("a name of local use has no text about the servers of a parent zone", () => {
+  const missing: Missing[] = [{ of: "parent", reason: "server_list" }]
+  const causes = (parent_kind: ZoneSigning["parent_kind"]) =>
+    texts(view({ missing }, { parent_kind }).missing?.causes ?? [])
+  assert.deepEqual(causes("local_use"), ["This server cannot see the trust anchors of your resolvers."])
+  assert.deepEqual(causes("routed"), ["This server does not know the servers of the parent zone."])
 })
 
 test("while the parent zone must wait, the wait says it", () => {
@@ -429,8 +460,12 @@ test("the edits stand in the order of the server, each with what has to be there
   assert.deepEqual(kinds(shown), ["add", "delete"])
   const [add, take] = shown?.items ?? []
   assert.ok(add?.kind === "add" && take?.kind === "delete")
-  assert.deepEqual(add.record, { data: NEW_DS, text: `example.org. IN DS ${NEW_DS}` })
-  assert.equal(take.proof.data, NEW_DS)
+  assert.deepEqual(add.record, {
+    data: NEW_DS,
+    parts: { tag: "60485", algorithm: "13", digestType: "2", digest: digest("A") },
+    text: `example.org. IN DS ${NEW_DS}`,
+  })
+  assert.equal(take.present.data, NEW_DS)
   assert.deepEqual(
     take.records.map(({ data }) => data),
     [OLD_DS],
@@ -503,7 +538,7 @@ test("a set that nobody judged is work by hand, in place of each edit that delet
     assert.deepEqual(kinds(shown), ["add", "look"])
     const look = shown?.items[1]
     assert.ok(look?.kind === "look")
-    assert.equal(look.proof.data, NEW_DS)
+    assert.equal(look.present.data, NEW_DS)
     assert.match(text(look.first), /Delete nothing before each of them shows this DS record:$/)
     const [types = "", last = ""] = texts(look.notes)
     assert.match(
@@ -526,6 +561,13 @@ test("the work by hand names the key that goes, and no tag where the server show
   assert.match(byHand(undefined), /a record of the key that goes/)
 })
 
+test("the edits send a person who stops the signing to the steps of the stop", () => {
+  for (const parent_kind of ["public", "routed", "local_use"] as const) {
+    const before = view({ next: "parent", parent_edits: edits() }, { parent_kind }).edits?.before ?? []
+    assert.equal(before.filter(({ key: name }) => name === "zones.signing.ds.followStop").length, 1, parent_kind)
+  }
+})
+
 test("a digest type that the server cannot compute goes whole, before the other records", () => {
   const shown = editsView({ look_at_types: NEW_DS })
   assert.deepEqual(kinds(shown), ["add", "look", "delete"])
@@ -544,9 +586,11 @@ test("only a record to add has a form to copy", () => {
   }
 })
 
+const FOLLOW_STOP = "zones.signing.ds.followStop"
 test("a parent zone that nobody saw says first that it can be right already", () => {
   const first = (parts: Partial<Edits>, more: Partial<ZoneSigning> = {}) => {
-    const [one] = editsView(parts, more)?.before ?? []
+    const before = editsView(parts, more)?.before ?? []
+    const [one] = before.filter(({ key: name }) => name !== FOLLOW_STOP)
     assert.ok(one)
     return [text(one), one.tone] as const
   }
@@ -606,7 +650,7 @@ test("a DS record that waits for the change has no section of its own", () => {
 })
 
 // The page itself uses these.
-const OF_THE_PAGE = ["title", "now", "done", "missingTitle", "editsTitle", "editsTitlePrivate", "known"]
+const OF_THE_PAGE = ["title", "now", "done", "stepsTitle", "waitsTitle", "noServer", "read", "missingTitle", "known"]
 test("each text of the table is in use", () => {
   for (const role of ["csk", "ksk", "zsk"]) {
     for (const goal of ["finish", "cancel"] as const) said(view({ role, goal }))

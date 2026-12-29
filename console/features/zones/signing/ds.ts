@@ -234,7 +234,7 @@ function spanOf(seconds: number, lang: string): { size: number; count: number; s
 
 // "60485 13 2 D4B7..." in its four parts, or null where the text has another form. A digest can stand in
 // more than one piece.
-function partsOf(record: string): DsParts | null {
+export function partsOf(record: string): DsParts | null {
   const [tag, algorithm, digestType, ...digest] = record.trim().split(/\s+/)
   if (tag === undefined || algorithm === undefined || digestType === undefined || digest.length === 0) return null
   return { tag, algorithm, digestType, digest: digest.join("") }

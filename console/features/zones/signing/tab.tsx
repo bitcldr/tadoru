@@ -11,13 +11,16 @@ import { canDecide, DECIDE_WORDS, type HeldDecision } from "@/features/zones/sig
 import { DecideDrawer } from "@/features/zones/signing/decide-drawer"
 import { DsRecord } from "@/features/zones/signing/ds-record"
 import { signingDs } from "@/features/zones/signing/ds"
+import { KeyChange } from "@/features/zones/signing/key-change"
 import { KeysTable } from "@/features/zones/signing/keys-table"
 import { Lines } from "@/features/zones/signing/lines"
 import { signOffer } from "@/features/zones/signing/sign"
 import { type HeldSend, SignDrawer } from "@/features/zones/signing/sign-drawer"
 import { isStoppable } from "@/features/zones/signing/stop"
+import { keyChange } from "@/features/zones/signing/steps"
 import { StopDrawer } from "@/features/zones/signing/stop-drawer"
 import {
+  isInKeyChange,
   type SigningLine,
   signingKeys,
   signingLines,
@@ -92,7 +95,10 @@ export function SigningTab({
   const lines = signingLines(signing, at, { decides, enabled })
   const warnings = signingWarnings(signing, i18n.language)
   const serials = signingSerials(signing)
-  const records = signingDs(signing, at, i18n.language)
+  // While a key changes, the steps alone say what to do with its DS records.
+  const own = signing.ds.filter((ds) => !isInKeyChange(signing, ds))
+  const records = signingDs({ ...signing, ds: own }, at, i18n.language)
+  const change = keyChange(signing, { frozen, lang: i18n.language })
   const keys = signingKeys(signing, at)
   const offer = signOffer(signing, { changes, decides, frozen, enabled })
   // The server shows what became of the send. A later "Sign zone" is a new change. In each other state, also
@@ -171,8 +177,9 @@ export function SigningTab({
           ))}
         </ul>
       )}
+      {change === null ? null : <KeyChange change={change} busy={busy} onRead={onRetry} />}
       {records.map((record) => (
-        <DsRecord key={record.id} record={record} one={records.length === 1} />
+        <DsRecord key={record.id} record={record} one={signing.ds.length === 1} />
       ))}
       {keys.length === 0 ? null : <KeysTable rows={keys} />}
       <SignDrawer

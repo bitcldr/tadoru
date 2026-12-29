@@ -1664,19 +1664,20 @@ zone. So wait until the page says "Add the DS record at the parent zone".
 
 Until then, the title is "Do not add the DS record yet", and the line under it says why:
 
-| What the page says                                     | What to do                                                           |
-| ------------------------------------------------------ | -------------------------------------------------------------------- |
-| Old answers must leave each cache first                | Wait. "The wait is at 2 of 7 days" says how far it is                |
-| The server did not look at the servers of the zone yet | Wait for the first look, then click "Read again"                     |
-| The zone is not signed yet                             | Sign the zone first                                                  |
-| A server of the zone does not show the signatures yet  | Correct the servers in the list. The wait stands still until then    |
-| The server does not know each name server              | Look at the name servers that the parent zone names                  |
-| A forwarder or a stub zone covers the parent zone      | Nothing for a private name. The server cannot ask such a parent      |
-| The zone gives no signed answer now                    | Correct the state of the zone first                                  |
-| The key file is not the one that signed the zone last  | Put that key file back                                               |
-| A key of the zone changes                              | Follow the steps of that change. They say what the parent zone needs |
-| The wait for this key did not begin yet                | Wait                                                                 |
-| The server cannot read how far the record is           | Read the log of the server                                           |
+| What the page says                                     | What to do                                                        |
+| ------------------------------------------------------ | ----------------------------------------------------------------- |
+| Old answers must leave each cache first                | Wait. "The wait is at 2 of 7 days" says how far it is             |
+| The server did not look at the servers of the zone yet | Wait for the first look, then click "Read again"                  |
+| The zone is not signed yet                             | Sign the zone first                                               |
+| A server of the zone does not show the signatures yet  | Correct the servers in the list. The wait stands still until then |
+| The server does not know each name server              | Look at the name servers that the parent zone names               |
+| A forwarder or a stub zone covers the parent zone      | Nothing for a private name. The server cannot ask such a parent   |
+| The zone gives no signed answer now                    | Correct the state of the zone first                               |
+| The key file is not the one that signed the zone last  | Put that key file back                                            |
+| The wait for this key did not begin yet                | Wait                                                              |
+| The server cannot read how far the record is           | Read the log of the server                                        |
+
+While a key changes, its DS record is not here. [The key changes](#the-key-changes) says what the parent zone needs.
 
 If you added the record already, leave it there, whatever the reason is. Another reason comes from a newer server,
 and the record must wait then too. This does not hold while somebody stops the signing of the zone. Then follow the
@@ -1718,6 +1719,42 @@ its record stays at "Do not add the DS record yet". Make sure that each server h
 days. Then open "Compare with the parent zone", select the box, and give the record to your resolvers. [Signed
 zones](../server/signing.md) has more about both.
 
+### The key changes
+
+A signed zone gets a new key in steps, so that no resolver refuses it on the way. While a key changes, the block "The
+key changes" stands above the DS records. Each account that can view the zone sees it. The console cannot start a
+change yet, and it has no button that says which key stays. The
+[routes of the API](../server/api.md#post-apizonesidsigningrollover) do both.
+
+The first line names the key that comes and the key that goes. Under it stand the steps. "Now:" is before the
+step of now, and "Done:" before each step with nothing open. If no step has "Now:", a line under the list says why.
+For example, the zone is frozen, the last look of the server is too old, or nobody chose which key stays.
+
+Then the block says what the step needs:
+
+- A change at the parent zone. If somebody is stopping the signing, follow [Stop signing](#stop-signing) instead.
+  Do the numbered parts in their order. In another order, the parent zone can be
+  without a good DS record, and each resolver that checks signatures then refuses the zone. Click "Read the steps
+  again" right before you change something.
+- Time. "The wait for the old key set is at 2 of 7 days" says how far a wait is. A wait stands still until each
+  server confirms the step. In a frozen zone, no step comes before the thaw.
+- A server. "Who does not confirm this step" has each server with its answer. Correct these servers.
+
+Only a DS record that you add has "Copy". A record that you delete has none, so that nobody adds it by accident.
+Before you delete a record, make sure that each server of the parent zone shows the new one. If the server did not
+judge each DS record at the parent zone, the page gives no record to delete. It says how to find the records by hand.
+
+The page shows your change after the next look of the server, within an hour. For a private name, and where a
+forwarder or a stub zone covers the parent zone, the server cannot see the change. The time of the DS record that
+goes counts only after an administrator states the change, with the
+[route for that](../server/api.md#post-apizonesidsigningrolloverconfirm). For a name of local use, the steps speak of
+the trust anchors of your resolvers in place of the parent zone.
+
+If the page says that it does not know an edit, do nothing more at the parent zone. Use a console of the version of
+the server first.
+
+The key that signs the records alone changes with no work at the parent zone, so its steps name none.
+
 ### The keys
 
 The table "Keys" shows each key of the zone:
@@ -1732,7 +1769,8 @@ The table "Keys" shows each key of the zone:
 Click a key to see its DNSKEY record, the public part of the key. Some registrars take this record in place of
 the DS record. So the panel has "Copy" only when the
 server says that the DS record can go to the parent zone. Before that, do not give the key to the parent
-zone. A resolver that checks signatures can then refuse the zone.
+zone. A resolver that checks signatures can then refuse the zone. While the key changes, the panel sends you to the
+steps of the change.
 
 If a change holds the zones for a moment, the page reads the signing once more. If the server is still busy,
 the tab shows its words and "Try again".

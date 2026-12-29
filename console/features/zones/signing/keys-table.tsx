@@ -140,6 +140,7 @@ function KeyPanel({ open, onClose, finalFocus }: KeyPanelProps) {
                   <p>{t("zones.signing.ds.followStop")}</p>
                 </>
               ) : null}
+              {key.use === "steps" ? <p>{t("zones.signing.keyInSteps")}</p> : null}
               {key.use === "other" ? <p className="text-crimson">{t("zones.signing.keyNotSigning")}</p> : null}
               <p dir="ltr" className="bg-muted rounded-lg p-3 font-mono wrap-anywhere">
                 {key.record}
