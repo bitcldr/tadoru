@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::fixture::{
     FIRST, gate, key_of, part_of, records_of, restored_whole, send, synced, until_done,
@@ -41,20 +41,16 @@ fn hourly(root: &Path, now: i64) -> Vec<HourStats> {
 }
 
 /// Step the clock of `run` a minute at a time until the hour `hour` is sealed, for three hours of
-/// the clock at most, with a little real time for the writer at each.
+/// the clock at most.
 fn until_sealed(run: &Run, hour: i64) {
     let root = run.root.path();
-    for _ in 0..180 {
-        let began = Instant::now();
-        while began.elapsed() < Duration::from_millis(200) {
-            if sealed(root, hour) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        run.step(Duration::from_secs(60));
-    }
-    assert!(sealed(root, hour), "no seal of the hour {hour}");
+    let (minute, most) = (Duration::from_secs(60), Duration::from_secs(3 * 3_600));
+    run.steps_until(
+        &format!("the seal of the hour {hour}"),
+        minute,
+        most,
+        |_| sealed(root, hour),
+    );
 }
 
 /// A stopped source on the real lock: rows of the hour of [`NOW`] with its seal, a clear of the

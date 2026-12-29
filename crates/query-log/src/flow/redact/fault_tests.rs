@@ -106,7 +106,9 @@ pub(super) fn spread_synced(run: &Run, count: u64, at: i64) {
 
 /// Step the clock until every row that the intake took is synced.
 pub(super) fn synced(run: &Run) {
-    run.step(crate::flow::FLUSH_EVERY);
+    // The rows show before the flush, so one flush takes them all, and the clock goes on by the same
+    // time in each run.
+    step_shown(run, crate::flow::FLUSH_EVERY);
     // The intake holds the rows it took until its tick, out of the state: only `pending` counts
     // them, so a look before that tick finds the state empty with no row on the disk.
     run.flush_until("every row synced", |flow| {

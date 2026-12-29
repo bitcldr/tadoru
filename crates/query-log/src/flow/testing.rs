@@ -32,7 +32,8 @@ pub(crate) const HOUR: i64 = 3_600_000;
 /// The longest that a test waits for a condition: far past any turn of the threads.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(120);
 
-/// The real time that the threads get to act on a step of the clock, before the next step.
+/// The longest real time that the threads get to act on a step of the clock before the next step. Where
+/// they are idle sooner, the next step comes sooner.
 const SETTLE: Duration = Duration::from_millis(500);
 
 /// The days of the stats of the runs of the tests: more than any log of a test spans.
@@ -248,17 +249,37 @@ impl Run {
         self.steps_until(what, super::FLUSH_EVERY, 20 * super::FLUSH_EVERY, holds);
     }
 
+    /// Whether the threads did all that the clock asks for up to now, so that only a step of it gives
+    /// them more: the writer waits with no turn due, and the intake took and showed each item.
+    fn is_idle(&self) -> bool {
+        let shared = self.flow().shared();
+        shared.queued.load(Ordering::Acquire) == 0
+            && shared.open_rows.load(Ordering::Acquire) == 0
+            && self.clock.writer_waits() >= self.clock.mono()
+    }
+
     /// Step the clock by `by` until `holds`, for `most` of the clock at most. At the last step the
     /// clock stands still, and the threads get the rest of [`PATIENCE`] of real time: a slow machine
     /// then fails no test whose threads act within `most` of the clock.
-    fn steps_until(&self, what: &str, by: Duration, most: Duration, holds: impl Fn(&Flow) -> bool) {
+    pub(crate) fn steps_until(
+        &self,
+        what: &str,
+        by: Duration,
+        most: Duration,
+        holds: impl Fn(&Flow) -> bool,
+    ) {
         let began = Instant::now();
         let mut stepped = Duration::ZERO;
         loop {
             let settle = Instant::now();
-            while settle.elapsed() < SETTLE {
+            loop {
+                // Read before the condition: what the threads did up to here is in its answer.
+                let is_idle = self.is_idle();
                 if holds(self.flow()) {
                     return;
+                }
+                if (is_idle && stepped < most) || settle.elapsed() >= SETTLE {
+                    break;
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
@@ -399,12 +420,15 @@ pub(crate) fn once(ids: &[u64]) -> BTreeSet<u64> {
 /// Wait, for real, until `holds`, or fail the test after [`PATIENCE`].
 pub(crate) fn until(what: &str, holds: impl Fn() -> bool) {
     let began = Instant::now();
+    // Most turns of the threads end within a part of a millisecond, so the first looks come soon.
+    let mut pause = Duration::from_micros(50);
     while !holds() {
         assert!(
             began.elapsed() < PATIENCE,
             "{what}: not within {PATIENCE:?}"
         );
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(pause);
+        pause = (2 * pause).min(Duration::from_millis(2));
     }
 }
 

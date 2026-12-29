@@ -584,12 +584,15 @@ pub fn step_store(clock: &crate::flow::Manual, by: Duration) {
     // A ticker of the test can step the clock meanwhile, so the wait is for this step alone.
     let stepped = clock.mono();
     let deadline = Instant::now() + Duration::from_secs(30);
+    // Most turns end within a part of a millisecond, so the first looks come soon.
+    let mut pause = Duration::from_micros(50);
     while clock.writer_waits() < stepped {
         assert!(
             Instant::now() < deadline,
             "the writer did not end its turns of {stepped:?} within 30 s"
         );
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(pause);
+        pause = (2 * pause).min(Duration::from_millis(2));
     }
 }
 

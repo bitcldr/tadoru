@@ -62,27 +62,6 @@ fn synced_hour(run: &Run, hour: i64, count: u64) {
     });
 }
 
-/// Step the clock by a flush until `holds`, for 40 flushes at most, and say the state of the
-/// account, the health and the segments where it does not.
-fn flushes_until(run: &Run, tree: &Tree, what: &str, holds: impl Fn(&Flow) -> bool) {
-    for _ in 0..40 {
-        let settle = Instant::now();
-        while settle.elapsed() < Duration::from_millis(300) {
-            if holds(run.flow()) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        run.step(FLUSH_EVERY);
-    }
-    let usage = run.account.as_ref().map(|account| account.usage());
-    panic!(
-        "{what}: not within 40 flushes; {usage:?}; {:?}; {:?}",
-        run.flow().health(),
-        numbers(tree)
-    );
-}
-
 /// Step the clock by a flush until every row that the intake took is synced. The first step lets
 /// the intake publish the rows that it holds.
 fn synced(run: &Run) {
@@ -617,7 +596,9 @@ fn a_flood_within_an_hour_drops_its_input_and_the_log_takes_input_again_after_th
     run.step(3 * ONE_HOUR);
     run.flush_until("a delete", |flow| flow.health().retention.is_some());
     send_spread(&run, next, 10, NOW + 3 * HOUR + 5_000);
-    flushes_until(&run, &tree, "room again", |flow| !flow.health().full);
+    run.steps_until("room again", FLUSH_EVERY, 40 * FLUSH_EVERY, |flow| {
+        !flow.health().full
+    });
     let health = run.flow().health();
     assert_eq!(
         health.retention.map(|retained| retained.bound),

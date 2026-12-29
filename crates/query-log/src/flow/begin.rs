@@ -314,6 +314,9 @@ fn continue_after(shared: &Shared, by: Duration) {
             state = shared.lock();
             continue;
         }
+        // The start has nothing to do before `until`, so a test can step the clock.
+        #[cfg(test)]
+        shared.clock.writer_waits(shared.clock.mono());
         state = shared.wait(state, shared.clock.wait_for(shared.within_stop(until)));
     }
 }
