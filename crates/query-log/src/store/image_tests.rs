@@ -512,8 +512,8 @@ fn each_image_starts_again_beside_each_state_of_the_part() {
     let mut seen = BTreeSet::new();
     let (mut images, mut starts, mut cleared_checks) = (0, 0, 0);
     let began = Instant::now();
-    recorded.recorder.each_image(0, &mut |image| {
-        if image.cut > end || !taken(image) {
+    recorded.recorder.each_image_to(0, end, &mut |image| {
+        if !taken(image) {
             return;
         }
         images += 1;
@@ -567,12 +567,8 @@ fn a_lost_record_of_a_redaction_ends_its_job_at_the_start() {
     let job = format!("telemetry/{JOB}");
     let mut seen = BTreeSet::new();
     let mut starts = 0;
-    recorded.recorder.each_image(0, &mut |image| {
-        if image.cut > end
-            || !taken(image)
-            || image.file(&job).is_none()
-            || !seen.insert(key(image, &history))
-        {
+    recorded.recorder.each_image_to(0, end, &mut |image| {
+        if !taken(image) || image.file(&job).is_none() || !seen.insert(key(image, &history)) {
             return;
         }
         let parts = image.commits().len().min(record - 1);

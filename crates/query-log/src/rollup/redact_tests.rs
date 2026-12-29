@@ -531,10 +531,7 @@ fn a_rewrite_keeps_each_frame_at_its_number_and_marks_a_damaged_month() {
         assert_eq!(std::fs::read(&path).unwrap(), new);
     }
     let mut images = 0;
-    recorder.each_image(from, &mut |image: &Image| {
-        if image.cut > images_from {
-            return;
-        }
+    recorder.each_image_to(from, images_from, &mut |image: &Image| {
         images += 1;
         let copy = tempfile::tempdir().unwrap();
         image.write_to(copy.path()).unwrap();

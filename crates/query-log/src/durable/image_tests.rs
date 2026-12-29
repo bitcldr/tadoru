@@ -543,6 +543,38 @@ fn each_image_holds_the_commits_before_its_cut() {
     );
 }
 
+/// The images up to a cut are those of [`Recorder::each_image`] with no later cut, and those until a
+/// visit gives `false` end with the image of that visit. Breaks: the last cut is left out; the visit
+/// goes on past the cut of that image.
+#[test]
+fn a_visit_that_ends_early_gives_the_first_images() {
+    let (_root, recorder, tree) = store();
+    let start = recorder.mark();
+    for name in ["log/a", "log/b", "log/c"] {
+        tree.make_folders(name).unwrap();
+    }
+    let said = |image: &super::images::Image| image.describe().to_owned();
+    let all = recorder.images(start);
+    let to = start + 2;
+    let mut early = Vec::new();
+    recorder.each_image_to(start, to, &mut |image| early.push(said(image)));
+    let upto: Vec<String> = all
+        .iter()
+        .filter(|image| image.cut <= to)
+        .map(said)
+        .collect();
+    assert_eq!(early, upto);
+    assert!(upto.len() > 2 && upto.len() < all.len(), "{upto:?}");
+    for count in 1..=all.len() {
+        let mut seen = Vec::new();
+        recorder.each_image_while(start, usize::MAX, &mut |image| {
+            seen.push(said(image));
+            seen.len() < count
+        });
+        assert_eq!(seen, all[..count].iter().map(said).collect::<Vec<_>>());
+    }
+}
+
 #[test]
 fn an_image_makes_its_tree_on_the_disk() {
     let (_root, recorder, tree) = store();

@@ -647,10 +647,7 @@ fn a_cut_while_a_ninth_purge_of_clients_waits_for_its_seal_goes_on_after_a_start
         .collect();
     let (mut images, mut whole) = (0, 0);
     let mut seen = std::collections::BTreeSet::new();
-    run.recorder.each_image(from, &mut |image| {
-        if image.cut > to {
-            return;
-        }
+    run.recorder.each_image_to(from, to, &mut |image| {
         let Some(bytes) = image.file(&format!("telemetry/{}", super::JOB_FILE)) else {
             return;
         };

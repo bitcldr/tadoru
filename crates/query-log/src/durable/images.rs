@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The id of an inode of the model. The root of the recorder is 0.
 pub(crate) type Id = usize;
@@ -67,9 +68,43 @@ const EVERY_EDGE: usize = 64;
 /// The sectors or pages taken from the start and from the end of a longer write.
 const EDGES: usize = 8;
 
+/// The bytes of a file. The model and the images of one cut share them, so an image of a large file that
+/// its cut did not touch copies no byte, and two such images compare at once.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Bytes(Arc<Vec<u8>>);
+
+impl From<Vec<u8>> for Bytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self(Arc::new(bytes))
+    }
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = Vec<u8>;
+
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl Ord for Bytes {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match Arc::ptr_eq(&self.0, &other.0) {
+            true => std::cmp::Ordering::Equal,
+            false => self.0.cmp(&other.0),
+        }
+    }
+}
+
+impl PartialOrd for Bytes {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Node {
-    File(Vec<u8>),
+    File(Bytes),
     Folder(BTreeMap<String, Id>),
 }
 
@@ -158,7 +193,7 @@ pub(crate) enum Choice {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Entry {
     Folder,
-    File(Vec<u8>),
+    File(Bytes),
 }
 
 /// A tree that a cut of the power can leave.
@@ -224,7 +259,7 @@ impl Image {
                     Entry::File(bytes)
                         if path.starts_with("telemetry/") && path.ends_with(".new") =>
                     {
-                        Entry::File(vec![0; bytes.len().div_ceil(page)])
+                        Entry::File(vec![0; bytes.len().div_ceil(page)].into())
                     }
                     entry => entry.clone(),
                 };
@@ -258,7 +293,7 @@ impl Image {
                 }
                 (Entry::File(_), Some(linked)) => std::fs::hard_link(dir.join(linked), &at)?,
                 (Entry::File(bytes), None) => {
-                    std::fs::write(&at, bytes)?;
+                    std::fs::write(&at, bytes.as_slice())?;
                     if let Some(id) = self.inodes.get(path) {
                         first.insert(*id, path);
                     }
@@ -361,12 +396,12 @@ impl Model {
         let node = self
             .nodes
             .entry(id)
-            .or_insert_with(|| Node::File(Vec::new()));
+            .or_insert_with(|| Node::File(Vec::new().into()));
         if let Node::Folder(_) = node {
-            *node = Node::File(Vec::new());
+            *node = Node::File(Vec::new().into());
         }
         match node {
-            Node::File(bytes) => bytes,
+            Node::File(bytes) => Arc::make_mut(&mut bytes.0),
             Node::Folder(_) => unreachable!("made a file above"),
         }
     }
@@ -382,7 +417,7 @@ impl Model {
                 if self.is_folder(*parent) && self.entry(*parent, name).is_none() {
                     let node = match event {
                         Event::MakeFolder { .. } => Node::Folder(BTreeMap::new()),
-                        _ => Node::File(Vec::new()),
+                        _ => Node::File(Vec::new().into()),
                     };
                     self.nodes.insert(*id, node);
                     self.link(*parent, name, *id);
@@ -754,16 +789,16 @@ fn sets(open: &[Vec<Choice>]) -> Vec<Vec<Choice>> {
         .collect()
 }
 
-/// Visit each image of `events` over `baseline`, at each cut from `from` on. Equal images of one
-/// cut are visited once.
+/// Visit each image of `events` over `baseline`, at each cut of `cuts`, until `visit` gives `false`.
+/// Equal images of one cut are visited once.
 pub(crate) fn each(
     baseline: &Model,
     events: &[(String, Event)],
-    from: usize,
-    visit: &mut dyn FnMut(&Image),
+    cuts: std::ops::RangeInclusive<usize>,
+    visit: &mut dyn FnMut(&Image) -> bool,
 ) {
     let all: Vec<Event> = events.iter().map(|(_, event)| event.clone()).collect();
-    for cut in from..=events.len() {
+    for cut in cuts {
         let before = &all[..cut];
         let open: Vec<(usize, Vec<Choice>)> = (0..cut)
             .map(|n| (n, choices(before, n)))
@@ -802,14 +837,16 @@ pub(crate) fn each(
                 model.apply(event, choice);
             }
             let (tree, inodes) = (model.tree(), model.inodes());
-            if seen.insert((tree.clone(), inodes.clone())) {
-                visit(&Image {
+            if seen.insert((tree.clone(), inodes.clone()))
+                && !visit(&Image {
                     cut,
                     said,
                     tree,
                     inodes,
                     commits: commits.clone(),
-                });
+                })
+            {
+                return;
             }
         }
     }

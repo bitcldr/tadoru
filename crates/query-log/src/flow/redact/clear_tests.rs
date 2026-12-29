@@ -383,7 +383,7 @@ fn a_segment_of_a_later_version_is_deleted_in_step_4() {
             .map(|(at, entry)| {
                 let entry = match entry {
                     Entry::File(bytes) if at.ends_with(".new") => {
-                        Entry::File(vec![0; bytes.len().div_ceil(4096)])
+                        Entry::File(vec![0; bytes.len().div_ceil(4096)].into())
                     }
                     entry => entry.clone(),
                 };

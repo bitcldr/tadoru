@@ -182,7 +182,7 @@ fn read(base: &Path) -> (Model, HashMap<(u64, u64), Id>) {
             }
             let node = match (meta.is_dir(), meta.is_file()) {
                 (true, _) => Node::Folder(BTreeMap::new()),
-                (false, true) => Node::File(std::fs::read(entry.path()).unwrap()),
+                (false, true) => Node::File(std::fs::read(entry.path()).unwrap().into()),
                 (false, false) => continue,
             };
             let id = model.fresh(node);
@@ -209,7 +209,7 @@ impl State {
         if let Some(id) = self.ids.get(&key) {
             return *id;
         }
-        let id = self.live.fresh(Node::File(Vec::new()));
+        let id = self.live.fresh(Node::File(Vec::new().into()));
         self.ids.insert(key, id);
         id
     }
@@ -277,7 +277,7 @@ impl State {
                 )
             }
             Op::Create(at) => {
-                let (parent, name, id) = self.made(at, Node::File(Vec::new()));
+                let (parent, name, id) = self.made(at, Node::File(Vec::new().into()));
                 (
                     format!("create {target}"),
                     Event::Create { parent, name, id },
@@ -595,11 +595,30 @@ impl Recorder {
 
     /// Visit each crash image at each cut after `from` ops or more.
     pub(crate) fn each_image(&self, from: usize, visit: &mut dyn FnMut(&Image)) {
+        self.each_image_to(from, usize::MAX, visit);
+    }
+
+    /// [`each_image`](Self::each_image), up to the cut after `to` ops. No image of a later cut is built.
+    pub(crate) fn each_image_to(&self, from: usize, to: usize, visit: &mut dyn FnMut(&Image)) {
+        self.each_image_while(from, to, &mut |image| {
+            visit(image);
+            true
+        });
+    }
+
+    /// [`each_image_to`](Self::each_image_to), until `visit` gives `false`. No image after that one is
+    /// built.
+    pub(crate) fn each_image_while(
+        &self,
+        from: usize,
+        to: usize,
+        visit: &mut dyn FnMut(&Image) -> bool,
+    ) {
         let (baseline, events) = {
             let state = lock(&self.state);
             (state.baseline.clone(), state.events.clone())
         };
-        images::each(&baseline, &events, from, visit);
+        images::each(&baseline, &events, from..=to.min(events.len()), visit);
     }
 
     /// Each crash image at each cut after `from` ops or more.

@@ -365,8 +365,8 @@ fn each_crash_image_between_the_purge_and_its_end_holds_the_lists_until_step_4_e
     let job_path = format!("telemetry/{JOB_FILE}");
     let mut seen = std::collections::BTreeSet::new();
     let (mut images, mut qualified) = (0, 0);
-    run.recorder.each_image(from, &mut |image| {
-        if image.cut > to || image.file(&job_path).is_none() {
+    run.recorder.each_image_to(from, to, &mut |image| {
+        if image.file(&job_path).is_none() {
             return;
         }
         // An image whose job file, month files and segments are those of an image seen before
