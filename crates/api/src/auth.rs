@@ -1283,10 +1283,13 @@ async fn token_of(
     let (credential, origin) = keys_of(presented, address);
     state.attempts.check(&credential)?;
     let origin = state.attempts.allow(&origin)?;
-    let id = presented.id.clone();
+    let asked = presented.clone();
     // The time that the login behind an account from outside is judged by, as in `prove`.
     let at = UnixSeconds::new(now());
-    let token = match read(state, move |store| store.token_in_use(&id, at)).await {
+    let read = read(state, move |store| {
+        store.token_in_use(&asked.id, at, |token| is_right(token, &asked, at))
+    });
+    let token = match read.await {
         // The reservations drop and count nothing: the store did not answer.
         Err(problem) => return Err(problem),
         Ok(Err(error)) => return Err(Problem::storage("The token could not be read", error)),
@@ -1296,7 +1299,7 @@ async fn token_of(
         origin,
         credential: state.attempts.allow(&credential)?,
     };
-    match judge_token(token, presented, attempt, now())? {
+    match judge_token(token, attempt, now())? {
         Judged::Works(account, end) => Ok((account, end)),
         Judged::Rests(account) => Err(token_rests(state, &account)),
     }
@@ -1310,43 +1313,41 @@ enum Judged {
     Rests(String),
 }
 
-/// What `token`, the row of the identifier of `presented`, is good for at `now`.
+/// Whether `token`, the row of the identifier of `presented`, is an API token with that secret that did not end at `now`.
+/// The store asks this before it reads anything of the account.
+fn is_right(token: &state::Token, presented: &Presented, now: UnixSeconds) -> bool {
+    token.kind == TokenKind::Api
+        && token.usable_at(now)
+        && token_matches(&presented.secret, &token.verifier)
+}
+
+/// What `token` is good for at `now`: the row that the store found and that [`is_right`] took, or none.
+///
+/// Every reason to refuse gives the same answer. Saying "expired" rather than "unknown" tells somebody probing that the
+/// identifier was real.
 ///
 /// A token that rests is told so only here, after its secret was right and its end did not come. Somebody who knows
 /// the identifier alone gets the answer of every other wrong token. It is no failed try, so a script that goes on does
 /// not lock its address, and it clears no count either.
 fn judge_token(
     token: Option<state::TokenInUse>,
-    presented: &Presented,
     attempt: Try,
     now: i64,
 ) -> Result<Judged, Problem> {
-    let refuse = unknown_token;
-    let Some(state::TokenInUse { token, rests }) = token else {
+    let found = token
+        // The read can wait, and a token can end while it does.
+        .filter(|found| found.token.usable_at(UnixSeconds::new(now)))
+        .and_then(|found| Some((found.token.account?, found.token.expires_at, found.rests)));
+    let Some((account, end, rests)) = found else {
         attempt.failed();
-        return Err(refuse());
-    };
-
-    // Every reason to refuse gives the same answer. Saying "expired" rather than
-    // "unknown" tells somebody probing that the identifier was real.
-    let usable = token.kind == TokenKind::Api
-        && token.usable_at(UnixSeconds::new(now))
-        && token_matches(&presented.secret, &token.verifier);
-    if !usable {
-        attempt.failed();
-        return Err(refuse());
-    }
-
-    let Some(account) = token.account else {
-        attempt.failed();
-        return Err(refuse());
+        return Err(unknown_token());
     };
     if rests {
         // The reservations drop and count nothing.
         return Ok(Judged::Rests(account));
     }
     attempt.succeeded();
-    Ok(Judged::Works(account, token.expires_at))
+    Ok(Judged::Works(account, end))
 }
 
 /// The session of a session cookie, with the forgery check, with the read on a blocking thread

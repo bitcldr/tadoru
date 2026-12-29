@@ -520,8 +520,9 @@ pub enum Changed {
 pub enum Switched {
     /// The account went off, and this many sessions that still counted ended.
     Off { sessions: usize },
-    /// The account is on again, and this many of its API tokens work again.
-    On { tokens: usize },
+    /// The account is on again. This many of its API tokens did not end, and `resting` of them wait for a login of the
+    /// person at the provider. A command on the host cannot judge such a login, so there they always wait.
+    On { tokens: usize, resting: usize },
 }
 
 /// What `remove_account` did.
@@ -2134,9 +2135,10 @@ fn changed(
         if off {
             audit.push((AccountAction::Disable, None, None));
         } else {
-            let tokens = in_use::tokens_again(transaction, id, now)?;
-            audit.push((AccountAction::Enable, in_use::again_said(tokens), None));
-            switched = Some(Switched::On { tokens });
+            let (tokens, resting) = in_use::tokens_again(transaction, id, now)?;
+            let said = in_use::again_said(tokens, resting);
+            audit.push((AccountAction::Enable, said, None));
+            switched = Some(Switched::On { tokens, resting });
         }
         in_use::switch(transaction, id, off, now)?;
     }

@@ -89,7 +89,10 @@ pub struct TokenInUse {
 
 impl AuthStore {
     /// The token `id`, but only while the account that it acts as is on, and whether it rests at `now`. A setup token
-    /// acts as nobody, so it is never one of these. The caller decides about the end.
+    /// acts as nobody, so it is never one of these.
+    ///
+    /// `right` judges the row of the token: its secret, its kind and its end. It runs before anything of the account is
+    /// read. So the holder of a wrong secret gets the answer of an unknown token, whatever the account holds.
     ///
     /// # Errors
     ///
@@ -98,27 +101,37 @@ impl AuthStore {
         &self,
         id: &str,
         now: UnixSeconds,
+        right: impl FnOnce(&Token) -> bool,
     ) -> Result<Option<TokenInUse>, StoreError> {
         let connection = self.locked();
         let snapshot = groups::snapshot(&connection)?;
         let token = snapshot
             .query_row(
                 "SELECT id, verifier, kind, account, created_at, expires_at, spent_at, label
-                 FROM tokens WHERE id = ?1
-                   AND account IN (SELECT id FROM accounts WHERE disabled_at IS NULL)",
+                 FROM tokens WHERE id = ?1",
                 params![id],
                 read_token,
             )
             .optional()
             .map_err(|error| StoreError::failed("reading a token", &error))?
             .transpose()?;
-        let Some(token) = token else {
+        let Some(token) = token.filter(right) else {
             return Ok(None);
         };
-        let rests = match &token.account {
-            Some(account) => tokens_rest(&snapshot, account, now)?,
-            None => true,
+        let Some(account) = &token.account else {
+            return Ok(None);
         };
+        let on: bool = snapshot
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND disabled_at IS NULL)",
+                params![account],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading the account of a token", &error))?;
+        if !on {
+            return Ok(None);
+        }
+        let rests = tokens_rest(&snapshot, account, now)?;
         Ok(Some(TokenInUse { token, rests }))
     }
 
@@ -488,15 +501,13 @@ pub(super) fn switch(
         .map_err(|error| StoreError::failed("turning an account off or on", &error))
 }
 
-/// How many API tokens of the account work once it is on. None does while they rest for a login at the provider.
+/// How many API tokens of the account did not end, and how many of them rest at `now` for a login at the provider:
+/// all or none, because the rest is one of the account.
 pub(super) fn tokens_again(
     transaction: &Transaction<'_>,
     id: &str,
     now: UnixSeconds,
-) -> Result<usize, StoreError> {
-    if tokens_rest(transaction, id, now)? {
-        return Ok(0);
-    }
+) -> Result<(usize, usize), StoreError> {
     let tokens: i64 = transaction
         .query_row(
             "SELECT count(*) FROM tokens
@@ -506,15 +517,25 @@ pub(super) fn tokens_again(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("counting an account's tokens", &error))?;
-    Ok(usize::try_from(tokens).unwrap_or_default())
+    let tokens = usize::try_from(tokens).unwrap_or_default();
+    let resting = match tokens_rest(transaction, id, now)? {
+        true => tokens,
+        false => 0,
+    };
+    Ok((tokens, resting))
 }
 
-/// What the history says of an account that is on again: how many of its tokens work again, or nothing where
-/// none does.
-pub(super) fn again_said(tokens: usize) -> Option<String> {
+/// What the history says of an account that is on again: how many of its tokens work again, or nothing where it has
+/// none. A command on the host cannot judge a login at the provider, so the words for tokens that rest are true for a
+/// login that counts too.
+pub(super) fn again_said(tokens: usize, resting: usize) -> Option<String> {
+    let when = match resting {
+        0 => "again",
+        _ => "while a login at the provider counts",
+    };
     match tokens {
         0 => None,
-        1 => Some(String::from("1 API token works again")),
-        more => Some(format!("{more} API tokens work again")),
+        1 => Some(format!("1 API token works {when}")),
+        more => Some(format!("{more} API tokens work {when}")),
     }
 }

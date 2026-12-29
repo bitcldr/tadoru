@@ -159,7 +159,10 @@ fn the_factor_of_one_account_goes_with_its_codes_and_its_sessions() {
         assert_eq!(store.second_factor(&alice.id).unwrap(), None, "{name}");
         assert!(store.session("s-alice").unwrap().is_none(), "{name}");
         assert_eq!(
-            store.token_in_use("t-alice", NOW).unwrap().is_some(),
+            store
+                .token_in_use("t-alice", NOW, |_| true)
+                .unwrap()
+                .is_some(),
             !off,
             "{name}"
         );

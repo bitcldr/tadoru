@@ -1497,9 +1497,15 @@ export type ChangedAccount = AccountRow & {
      */
     sessions_ended?: number;
     /**
-     * How many API tokens work again, where this change turned the account on.
+     * How many API tokens of the account did not end, where this change turned the account on. They work again, but
+     * for those of `tokens_resting`.
      */
     tokens_again?: number;
+    /**
+     * How many of `tokens_again` do not work yet, because the account has no password and no login of its person at
+     * the login provider counts now. They work after a new login there. Absent where none waits.
+     */
+    tokens_resting?: number;
 };
 
 /**
@@ -3902,7 +3908,8 @@ export type Health = {
      */
     telemetry?: TelemetryHealth;
     /**
-     * How many API tokens stop working within 14 days, over all accounts that are on. A script with such a
+     * How many API tokens stop working within 14 days, over all accounts that are on. One that
+     * rests until a login at the provider does not count. A script with such a
      * token fails then, so make a new token before. It names no token and no account: `GET /api/tokens`
      * gives the end of each one. Absent where no token ends so soon, on the answer that needs no
      * credential, and where the accounts did not answer.
@@ -16599,7 +16606,7 @@ export type HealthErrors = {
      */
     400: Problem;
     /**
-     * On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`
+     * On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`. Or: the API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`)
      */
     401: Problem;
     /**

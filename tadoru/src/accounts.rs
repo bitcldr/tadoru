@@ -585,11 +585,16 @@ fn turned(asked: &str, account: &state::Account, switched: Option<state::Switche
                  `tadoru accounts enable {name}`"
             )
         }
-        Some(state::Switched::On { tokens }) => {
+        Some(state::Switched::On { tokens, resting }) => {
+            // The host cannot judge a login at the provider.
+            let when = match resting {
+                0 => "again",
+                _ => "while a login at the provider counts",
+            };
             let tokens = match tokens {
                 0 => String::from("It has no API token that works"),
-                1 => String::from("1 API token works again"),
-                many => format!("{many} API tokens work again"),
+                1 => format!("1 API token works {when}"),
+                many => format!("{many} API tokens work {when}"),
             };
             let password = match account.has_password() {
                 true => "",

@@ -643,7 +643,8 @@ rather than recovered.
 Every account can make a token for itself and revoke its own. An administrator sees and
 revokes anybody's.
 
-`GET /api/health` counts the tokens that end within 14 days as `tokens_ending_soon`, with no name.
+`GET /api/health` counts the tokens that end within 14 days as `tokens_ending_soon`, with no name. A token that rests
+is not in the count.
 
 A new token needs the session of a login and [your password again](#your-password-again), in the body of
 `POST /api/tokens`. A session alone does not make one. So somebody who steals a session cookie cannot turn it
@@ -831,10 +832,13 @@ last administrator who can log in cannot be turned off.
 `enable` turns the account on again, and its API tokens work again at once. It needs no password and no
 other proof, also for an administrator, because a person on the host with the rights of the server
 can change each account. The command says how many tokens work again, and so does the row `enable` in
-the history. An account that already is off or on stays as it is, and the command says so.
+the history. The tokens of [an account from a login provider](#a-token-of-an-account-from-a-login-provider) with no
+password can still rest. The command cannot judge that login, so it says that they work while a login at the provider
+counts. An account that already is off or on stays as it is, and the command says so.
 
 Through the API, `PATCH /api/accounts/{account}` with `{"disabled": true}` turns the account off, and `false` turns it
-on again. The answer has `sessions_ended` or `tokens_again` where the account changed, and `disabled_at` says since
+on again. The answer has `sessions_ended` or `tokens_again` where the account changed. If some of these tokens still
+wait for a login at the provider, `tokens_resting` counts them. The field `disabled_at` says since
 when it is off. To turn on an account that is an administrator then, the API needs
 [your password again](#your-password-again).
 

@@ -407,7 +407,12 @@ fn the_first_code_turns_the_factor_on() {
     };
     assert_eq!(of.store.session("s-alice").unwrap(), Some(kept));
     assert!(!of.there("other-alice"));
-    assert!(of.store.token_in_use("t-alice", NOW).unwrap().is_some());
+    assert!(
+        of.store
+            .token_in_use("t-alice", NOW, |_| true)
+            .unwrap()
+            .is_some()
+    );
     assert_eq!((of.now(&of.root), of.now(&of.bob)), (root, bob));
     for id in ["s-root", "other-root", "s-bob", "other-bob"] {
         assert!(of.there(id), "{id}");
@@ -890,7 +895,12 @@ fn a_person_and_an_administrator_take_a_factor_away() {
         assert!(of.store.second_factor(&of.alice.id).unwrap().is_none());
         assert_eq!(of.store.recovery_codes_left(&of.alice.id).unwrap(), 0);
         assert_ne!(of.now(&of.alice).mark, mark, "{own}");
-        assert!(of.store.token_in_use("t-alice", NOW).unwrap().is_some());
+        assert!(
+            of.store
+                .token_in_use("t-alice", NOW, |_| true)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(of.history(&of.alice), ["totp-on", "totp-off"]);
         assert_eq!(of.store.factor_is_on(&of.root.id).unwrap(), !own);
         assert!(of.there("s-root") && of.there("s-bob"), "{own}");

@@ -515,7 +515,8 @@ tokens ended.
 
 `accounts disable` ends the sessions of the account, and its API tokens rest. `accounts enable` turns it
 on again, and its tokens work again at once. The line of each command says how many sessions ended or
-how many tokens work again. If the account already is off or on, the line says so, nothing changes, and
+how many tokens work again. If these tokens wait for a login at a login provider, the line says that they work
+while such a login counts. If the account already is off or on, the line says so, nothing changes, and
 the exit code is 0. The last administrator who can log in cannot be turned off, and the exit code is then 1.
 [Turn an account off](accounts.md#turn-an-account-off) says what to do after a leak.
 

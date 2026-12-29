@@ -32,7 +32,7 @@ impl Home {
     /// Whether the token `id` of `account` works at `now`. The read of the check and the read of the rights agree.
     fn works(&self, id: &str, account: &Account, now: i64) -> bool {
         let now = UnixSeconds::new(now);
-        let found = self.store.token_in_use(id, now).unwrap().unwrap();
+        let found = self.store.token_in_use(id, now, |_| true).unwrap().unwrap();
         let held = ProvedBy::token(id);
         let rights = self.store.rights_behind(&account.id, &held, now).unwrap();
         assert_eq!(rights.is_some(), !found.rests);
@@ -184,7 +184,7 @@ fn a_token_that_rests_writes_nothing() {
         let theirs = store.forget_token(&asker, "t-root", &by(), &clock).unwrap();
         let stood = Some(Stood::Checked(&checked, &clock));
         let set = store.set_password(&ada.id, verifier(), stood, Vouch::Host, &by(), clock());
-        (session, theirs, matches!(set, Ok(Replaced::Applied { .. })))
+        (session, theirs, set.unwrap())
     };
     let own = |now: i64| {
         store
@@ -195,22 +195,42 @@ fn a_token_that_rests_writes_nothing() {
     assert_eq!(own(end), TokenRevoked::Unproved);
     assert_eq!(
         run(end),
-        (SessionsEnded::Unproved, TokenRevoked::Unproved, false)
+        (
+            SessionsEnded::Unproved,
+            TokenRevoked::Unproved,
+            Replaced::Moved
+        )
     );
+    let same = store.account(&ada.id).unwrap().unwrap();
+    assert!(same.verifier.is_none() && same.mark == ada.mark);
+    assert!(store.token("t-ada").unwrap().is_some());
     assert!(store.token("t-root").unwrap().is_some());
     assert!(store.session("s-root").unwrap().is_some());
     assert_eq!(
         run(end - 1),
-        (SessionsEnded::Ended(1), TokenRevoked::Revoked, true)
+        (
+            SessionsEnded::Ended(1),
+            TokenRevoked::Revoked,
+            Replaced::Applied { tokens_ended: 1 }
+        )
     );
 }
 
-/// An account that is on again says how many of its tokens work, and one that waits for a login has none. Break: count
-/// the rows alone.
+/// An account that is on again says how many of its tokens did not end, and how many of them wait for a login. The
+/// history says the condition. Breaks: count the resting ones as none, or say that they work.
 #[test]
-fn an_account_that_is_on_again_does_not_count_tokens_that_rest() {
-    for (counts, works) in [(true, 1), (false, 0)] {
+fn an_account_that_is_on_again_tells_the_tokens_that_rest() {
+    for (counts, resting, said) in [
+        (true, 0, "2 API tokens work again"),
+        (
+            false,
+            2,
+            "2 API tokens work while a login at the provider counts",
+        ),
+    ] {
         let home = home();
+        home.token("t-more", &home.ada, Some(NOW.value() + 1));
+        home.token("t-ended", &home.ada, Some(NOW.value()));
         count_outside(&home.store, counts).unwrap();
         let turn = |disabled| {
             let change = Change {
@@ -227,8 +247,39 @@ fn an_account_that_is_on_again_does_not_count_tokens_that_rest() {
         let Changed::Applied { switched, .. } = turn(false) else {
             panic!("ada is not on");
         };
-        assert_eq!(switched, Some(Switched::On { tokens: works }), "{counts}");
+        let on = Switched::On { tokens: 2, resting };
+        assert_eq!(switched, Some(on), "{counts}");
+        let history = home.store.account_changes(100).unwrap();
+        assert!(
+            (history.iter()).any(|row| row.detail.as_deref() == Some(said)),
+            "{history:?}"
+        );
     }
+}
+
+/// A wrong secret ends the read before the account: it gets no token, also where the account does not read, and a right
+/// one gets the error then. Break: read the account first.
+#[test]
+fn a_wrong_secret_reads_nothing_of_the_account() {
+    let home = home();
+    crate::state_file::testing::break_table(home._dir.path(), "accounts").unwrap();
+    let ask = |right: bool| home.store.token_in_use("t-ada", NOW, |_| right);
+    assert!(matches!(ask(false), Ok(None)));
+    ask(true).unwrap_err();
+}
+
+/// The count of the tokens that end soon leaves out one that rests, and one with a login that counts is in it. Break:
+/// count the rows alone.
+#[test]
+fn a_token_that_rests_does_not_end_soon() {
+    let home = home();
+    home.token("t-ends", &home.ada, Some(NOW.value() + DAY));
+    home.token("t-root", &home.root, Some(NOW.value() + DAY));
+    let until = UnixSeconds::new(NOW.value() + 2 * DAY);
+    let count = || home.store.tokens_ending(NOW, until).unwrap();
+    assert_eq!(count(), 2);
+    count_outside(&home.store, false).unwrap();
+    assert_eq!(count(), 1);
 }
 
 /// An account is named while its tokens work and the login is too old within the span, with the tokens that do not end

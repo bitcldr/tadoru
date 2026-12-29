@@ -207,7 +207,7 @@ fn an_account_that_is_off_stays_off_in_a_copy() {
         assert!(store.token("t-1").unwrap().is_some(), "{what}");
         assert!(
             store
-                .token_in_use("t-1", UnixSeconds::new(200))
+                .token_in_use("t-1", UnixSeconds::new(200), |_| true)
                 .unwrap()
                 .is_none(),
             "{what}"

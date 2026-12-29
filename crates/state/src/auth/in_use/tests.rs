@@ -148,13 +148,13 @@ fn a_token_rests_and_a_session_ends() {
     };
     store.put_token(&spent, &by(), NOW).unwrap();
     open(&store, "s-1", &alice);
-    assert!(store.token_in_use("t-1", NOW).unwrap().is_some());
+    assert!(store.token_in_use("t-1", NOW, |_| true).unwrap().is_some());
     assert!(store.session_in_use("s-1").unwrap().is_some());
 
     assert!(matches!(off(&store, &alice, true), Changed::Applied { .. }));
     assert_eq!(now(&store, &alice).disabled_at, Some(NOW));
     assert!(!now(&store, &alice).can_log_in() && now(&store, &alice).has_password());
-    assert!(store.token_in_use("t-1", NOW).unwrap().is_none());
+    assert!(store.token_in_use("t-1", NOW, |_| true).unwrap().is_none());
     assert!(
         store.token("t-1").unwrap().is_some(),
         "an admin still sees the token"
@@ -166,7 +166,7 @@ fn a_token_rests_and_a_session_ends() {
         Changed::Applied { .. }
     ));
     assert!(now(&store, &alice).can_log_in());
-    assert!(store.token_in_use("t-1", NOW).unwrap().is_some());
+    assert!(store.token_in_use("t-1", NOW, |_| true).unwrap().is_some());
     assert!(store.session("s-1").unwrap().is_none());
     assert_eq!(
         history(&store, &alice)[4..],
@@ -248,7 +248,10 @@ fn a_switch_counts_once_what_it_moved() {
 
     assert_eq!(
         switched(&to(false), 5_000),
-        Some(Switched::On { tokens: 2 })
+        Some(Switched::On {
+            tokens: 2,
+            resting: 0
+        })
     );
     assert_eq!(switched(&to(false), 6_000), None);
     assert_eq!(

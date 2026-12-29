@@ -7821,7 +7821,7 @@
             }
           },
           "401": {
-            "description": "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`",
+            "description": "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`. Or: the API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21663,7 +21663,12 @@
               },
               "tokens_again": {
                 "type": "integer",
-                "description": "How many API tokens work again, where this change turned the account on.",
+                "description": "How many API tokens of the account did not end, where this change turned the account on. They work again, but\nfor those of `tokens_resting`.",
+                "minimum": 0
+              },
+              "tokens_resting": {
+                "type": "integer",
+                "description": "How many of `tokens_again` do not work yet, because the account has no password and no login of its person at\nthe login provider counts now. They work after a new login there. Absent where none waits.",
                 "minimum": 0
               }
             }
@@ -24517,7 +24522,7 @@
           },
           "tokens_ending_soon": {
             "type": "integer",
-            "description": "How many API tokens stop working within 14 days, over all accounts that are on. A script with such a\ntoken fails then, so make a new token before. It names no token and no account: `GET /api/tokens`\ngives the end of each one. Absent where no token ends so soon, on the answer that needs no\ncredential, and where the accounts did not answer.",
+            "description": "How many API tokens stop working within 14 days, over all accounts that are on. One that\nrests until a login at the provider does not count. A script with such a\ntoken fails then, so make a new token before. It names no token and no account: `GET /api/tokens`\ngives the end of each one. Absent where no token ends so soon, on the answer that needs no\ncredential, and where the accounts did not answer.",
             "minimum": 0
           },
           "tokens_resting_soon": {

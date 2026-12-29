@@ -137,6 +137,29 @@ async fn a_right_token_says_that_its_person_has_to_log_in() {
     }
 }
 
+/// A token that rests and ends while its read waits is an ended token. Break: the end is not read again after the read.
+#[tokio::test]
+async fn a_token_that_rests_and_ends_during_its_read_is_unknown() {
+    let of = Visit::new();
+    count_outside(&of.state.auth, false).unwrap();
+    let start = now_seconds();
+    let (_, ends) = of.token(Some(start + 60));
+    for (token, kind) in [
+        (&of.token, "/problems/outside-login-needed"),
+        (&ends, "/problems/unauthenticated"),
+    ] {
+        let mut headers = HeaderMap::new();
+        let bearer = format!("Bearer {token}").parse().unwrap();
+        headers.insert("authorization", bearer);
+        // Each look at the clock is a minute after the one before it.
+        let looks = std::sync::atomic::AtomicI64::new(0);
+        let clock = || start + 60 * looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let changes = crate::auth::Changes::No;
+        let proved = crate::auth::prove(&of.state, &headers, None, clock, changes).await;
+        assert_eq!(proved.err().unwrap().kind, kind);
+    }
+}
+
 /// A script that goes on with a token that rests locks nobody out, and it clears no failure of its token. Breaks: the
 /// answer counts as a failed try, or as a good one.
 #[tokio::test]
@@ -240,4 +263,52 @@ async fn an_operator_gets_no_name_of_an_account_that_rests_soon() {
     );
     let (_, body) = call(&of.router, get("/api/health")).await;
     assert!(body.contains("tokens_resting_soon"), "{body}");
+}
+
+/// The accounts do not read, and a wrong secret of a real token still gets the answer of a token that nobody knows. A
+/// right one gets the error of the store. Break: read the account before the secret is judged.
+#[tokio::test]
+async fn a_wrong_secret_says_nothing_of_an_account_that_does_not_read() {
+    let of = Visit::new();
+    let root = of._dir.path().join("state");
+    state::auth::testing::break_table(&root, "accounts").unwrap();
+    assert_eq!(of.asks(&of.wrong()).await, unknown());
+    assert_eq!(of.asks("nobody.0011").await, unknown());
+    assert_eq!(of.asks(&of.token).await.0, 500);
+}
+
+/// The answer to an account that goes on again has each token that did not end, and those that wait beside it. Break:
+/// leave the second number out, or count a token that waits as none.
+#[tokio::test]
+async fn an_account_that_comes_on_tells_the_tokens_that_wait() {
+    let of = Visit::new();
+    let change = state::Change {
+        role: Some(Role::Viewer),
+        ..state::Change::default()
+    };
+    let by = tadoru_core::Acting::cli("root", "uid 0");
+    let at = UnixSeconds::new(200);
+    let auth = &of.state.auth;
+    let changed = auth.change_account(&of.visitor, &change, state::Vouch::Host, &by, at);
+    assert!(matches!(changed, Ok(state::Changed::Applied { .. })));
+    let turn = async |disabled: bool| {
+        let request = signed()
+            .method("PATCH")
+            .uri(format!("/api/accounts/{}", of.visitor))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"disabled": disabled}).to_string(),
+            ))
+            .unwrap();
+        let (status, answer) = call(&of.router, request).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        serde_json::from_str::<Value>(&answer).unwrap()
+    };
+    for (counts, resting) in [(true, Value::Null), (false, serde_json::json!(1))] {
+        count_outside(auth, counts).unwrap();
+        turn(true).await;
+        let mut on = turn(false).await;
+        assert_eq!(on["tokens_again"], 1, "{on}");
+        assert_eq!(on["tokens_resting"].take(), resting, "{counts}");
+    }
 }

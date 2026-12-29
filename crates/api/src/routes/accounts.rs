@@ -340,15 +340,16 @@ pub(super) async fn patch_account(
             })) => {
                 shown.succeeded();
                 tracing::info!(target: "api::routes", by = %caller.name, user = %changed.name, "an account changed");
-                let (sessions_ended, tokens_again) = match switched {
-                    Some(state::Switched::Off { sessions }) => (Some(sessions), None),
-                    Some(state::Switched::On { tokens }) => (None, Some(tokens)),
-                    None => (None, None),
+                let (sessions_ended, tokens_again, resting) = match switched {
+                    Some(state::Switched::Off { sessions }) => (Some(sessions), None, 0),
+                    Some(state::Switched::On { tokens, resting }) => (None, Some(tokens), resting),
+                    None => (None, None, 0),
                 };
                 Json(ChangedAccount {
                     account: AccountRow::from(&changed),
                     sessions_ended,
                     tokens_again,
+                    tokens_resting: Some(resting).filter(|resting| *resting > 0),
                 })
                 .into_response()
             }
@@ -678,10 +679,16 @@ pub struct ChangedAccount {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub sessions_ended: Option<usize>,
-    /// How many API tokens work again, where this change turned the account on.
+    /// How many API tokens of the account did not end, where this change turned the account on. They work again, but
+    /// for those of `tokens_resting`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub tokens_again: Option<usize>,
+    /// How many of `tokens_again` do not work yet, because the account has no password and no login of its person at
+    /// the login provider counts now. They work after a new login there. Absent where none waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub tokens_resting: Option<usize>,
 }
 
 /// One account, as a read answers it. Never a verifier.

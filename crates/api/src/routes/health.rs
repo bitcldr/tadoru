@@ -203,7 +203,8 @@ pub struct Health {
     /// where no account has, and on the answer that needs no credential.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub guessed_accounts: Vec<GuessedAccount>,
-    /// How many API tokens stop working within 14 days, over all accounts that are on. A script with such a
+    /// How many API tokens stop working within 14 days, over all accounts that are on. One that
+    /// rests until a login at the provider does not count. A script with such a
     /// token fails then, so make a new token before. It names no token and no account: `GET /api/tokens`
     /// gives the end of each one. Absent where no token ends so soon, on the answer that needs no
     /// credential, and where the accounts did not answer.
@@ -1344,7 +1345,7 @@ pub struct Liveness {
     security(),
     responses(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The request carries the session cookie of its door more than once (`two-session-cookies`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`. Or: the API token is right, and it waits for a new login of its person at the login provider, because its account has no password (`outside-login-needed`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "On a TCP door, too many failed attempts with this credential, or too many attempts at once"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "On a TCP door, the server cannot read what the account of the credential can do. Or, on each door: the server asks the account for a second factor and cannot read whether it has one (`storage`)"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared"),

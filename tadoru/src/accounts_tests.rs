@@ -606,7 +606,7 @@ fn an_account_goes_off_and_on_beside_a_server() {
         assert!(server.session_in_use("s-1").unwrap().is_none());
         assert!(
             server
-                .token_in_use("bob-1", tadoru_core::UnixSeconds::new(200))
+                .token_in_use("bob-1", tadoru_core::UnixSeconds::new(200), |_| true)
                 .unwrap()
                 .is_none()
         );
@@ -618,7 +618,7 @@ fn an_account_goes_off_and_on_beside_a_server() {
         assert!(server.session_in_use("s-1").unwrap().is_none());
         assert!(
             server
-                .token_in_use("bob-1", tadoru_core::UnixSeconds::new(200))
+                .token_in_use("bob-1", tadoru_core::UnixSeconds::new(200), |_| true)
                 .unwrap()
                 .is_some()
         );
@@ -715,7 +715,13 @@ fn the_line_of_a_switch_says_what_moved() {
     };
     let rest = "and the API tokens of the account rest until `tadoru accounts enable bob`";
     let went = |sessions| Some(state::Switched::Off { sessions });
-    let came = |tokens| Some(state::Switched::On { tokens });
+    let came = |tokens| Some(state::Switched::On { tokens, resting: 0 });
+    let waits = |tokens| {
+        Some(state::Switched::On {
+            tokens,
+            resting: tokens,
+        })
+    };
     for (asked, account, switched, line) in [
         (
             "bob",
@@ -767,6 +773,18 @@ fn the_line_of_a_switch_says_what_moved() {
                 "bob is on again. 2 API tokens work again. It has no password yet, so nobody can \
                  log in to it",
             ),
+        ),
+        (
+            "bob",
+            &on,
+            waits(1),
+            String::from("bob is on again. 1 API token works while a login at the provider counts"),
+        ),
+        (
+            "bob",
+            &on,
+            waits(2),
+            String::from("bob is on again. 2 API tokens work while a login at the provider counts"),
         ),
         (
             "rob",
