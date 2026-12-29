@@ -188,6 +188,22 @@ fn an_unknown_end_is_no_change_that_runs() {
     assert_eq!(kinds, [kind("signing-unknown"), kind("not-settled")]);
 }
 
+/// An account at its bound of a day gets the refusal of a way, with the time from which the next choice is
+/// possible. Break: it is an error of the server.
+#[test]
+fn an_account_at_its_bound_hears_when_the_next_choice_is_possible() {
+    let apex = Name::from_text("example.test").unwrap();
+    let next = tadoru_core::UnixSeconds::new(1_700_000_000);
+    let told = refusal(&OverrideError::TooMany { apex, next });
+    assert_eq!(
+        (told.status, &*told.kind),
+        (409, "/problems/signing-refused")
+    );
+    for part in ["example.test", "200", "2023-11-14"] {
+        assert!(told.detail.contains(part), "{told:?}");
+    }
+}
+
 /// The answer of an override that takes too long names its command and says that the same request can go
 /// again. Break: it says that a request with no key is a command of its own.
 #[tokio::test]

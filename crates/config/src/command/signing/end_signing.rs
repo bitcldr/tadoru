@@ -255,7 +255,10 @@ impl ConfigManager {
             shown: &shown,
             said: &said,
         };
-        locked.record_release(&row, now)?;
+        if let Some(next) = locked.record_word(&row, &ask.by.1, now)? {
+            let apex = stands.apex;
+            return Err(OverrideError::TooMany { apex, next });
+        }
         let named = stands.named.filter(|_| ask.way == OverrideWay::Delete);
         let deletes = named.map(|(id, _)| id);
         let (apex, hold, key) = (stands.apex, stands.noted.hold, stands.noted.key);

@@ -318,6 +318,27 @@ async fn the_field_has_ten_ends_and_the_mark_for_an_admin() {
     }
 }
 
+/// An admin at the bound of a day gets the refusal of the change, with the time from which the next word is
+/// possible. Break: it is an error of the server.
+#[tokio::test]
+async fn an_admin_at_the_bound_hears_when_the_next_word_is_possible() {
+    let (_dir, state, _manager) = four_zones_state(Role::Operator);
+    let id = ZoneId::new("static-zone").unwrap();
+    let caller = caller_of(&state, crate::testing::TOKEN).await;
+    let error = SignOnError::TooMany {
+        apex: dns_proto::Name::from_text("static.test").unwrap(),
+        next: UnixSeconds::new(1_700_000_000),
+    };
+    let told = refusal(&state, &caller, (&id, (&own(), SentAgain::ByKey)), error);
+    assert_eq!(
+        (told.status, &*told.kind),
+        (409, "/problems/signing-refused")
+    );
+    for part in ["static.test", "200", "2023-11-14"] {
+        assert!(told.detail.contains(part), "{told:?}");
+    }
+}
+
 /// A change that is recorded and not at its end says so, and never that nothing was recorded. Only one with
 /// a key can be sent again for its answer. An earlier change that is open has the words of each other route.
 /// Breaks: the own change has the words of an earlier one. A request with no key is told to come again.

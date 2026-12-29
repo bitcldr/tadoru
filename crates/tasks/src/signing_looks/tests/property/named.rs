@@ -29,7 +29,7 @@ impl World {
         world
     }
 
-    fn a_person() -> config::By {
+    pub(super) fn a_person() -> config::By {
         let origin = ChangeOrigin::Api {
             user: String::from("a person"),
         };

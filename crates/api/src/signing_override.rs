@@ -311,7 +311,7 @@ pub async fn check(
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not an admin, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The name is not held and was not served signed (`nothing-held`)"),
-        (status = 409, body = Problem, content_type = "application/problem+json", description = "The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). A restore ended this override, and nothing says if it was carried out (`signing-unknown`). Or the way cannot be taken (`signing-refused`), and the detail says why"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). A restore ended this override, and nothing says if it was carried out (`signing-unknown`). Or the way cannot be taken (`signing-refused`), and the detail says why. That is also the answer to an account that made 200 choices about the hold and the end of the signing of this name in 24 hours: the detail says when the next one is possible"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -347,7 +347,7 @@ pub async fn decide(
         crate::zone_freeze::run_as(&state, deadline, named, move |config| {
             let signing = config.zones().signing();
             match action {
-                OverrideAction::Serve => signing.release_hold(&own, (&actor, &by.2), &apex, &ask),
+                OverrideAction::Serve => signing.release_hold(&own, (&actor, &by), &apex, &ask),
                 OverrideAction::Leave => signing.end_signing(&own, (&actor, &by), &apex, &ask),
                 OverrideAction::Delete => signing.delete_signed(&own, (&actor, &by), &apex, &ask),
             }
@@ -449,6 +449,7 @@ fn refusal(error: &OverrideError) -> Problem {
         | OverrideError::Unknown(_)
         | OverrideError::Refused(_)
         | OverrideError::NotRecorded(_)
+        | OverrideError::TooMany { .. }
         | OverrideError::Failed { .. }
         | OverrideError::OtherCommand(_) => refused(error.to_string()),
     }

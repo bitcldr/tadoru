@@ -1413,6 +1413,10 @@ the program that reads them ended, the command stops and changes nothing. The au
 saw: `GET /api/audit?ledger=overrides` lists each answer, and `GET /api/audit/overrides/{row}` has
 the lines of one.
 
+Through the API, an account can make 200 choices about the hold and the end of the signing of one name in
+24 hours. The word that an old DS record is gone counts too. The refusal of the next choice says when it is
+possible. The command on the host of the server has no such limit.
+
 | Option          | What it does |
 | --------------- | ------------ |
 | `--serve`       | It ends the hold. The zone serves its last signed version, where that one is whole and in its time. If not, the server signs the zone again with the key file |

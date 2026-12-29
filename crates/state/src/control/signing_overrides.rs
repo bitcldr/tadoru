@@ -186,11 +186,11 @@ const OPEN_ENDS: &str = "
               AND resumed.asked = 'resume' AND resumed.apex = ended.apex)
      ORDER BY ended.audit";
 
-/// The query of [`ControlStore::record_bounded`]: when the row came in that has to leave the time before one more
-/// row has a place.
+/// When the row came in that has to leave the time before one more row has a place. The words about a hold or
+/// the end of a signing are of one kind (`?6` is 1), and those about a rollover are of another one.
 const OLDEST_OF_THE_MOST: &str = "SELECT received_at FROM signing_overrides
      WHERE apex = ?1 AND received_at > ?2 AND received_at <= ?3 AND actor = ?4
-         AND asked IN ('finish', 'cancel-rollover', 'state-server', 'state-parent')
+         AND (asked IN ('serve', 'leave', 'delete', 'resume')) = ?6
      ORDER BY received_at DESC LIMIT 1 OFFSET ?5";
 
 const COLUMNS: &str =
@@ -233,6 +233,14 @@ impl OverrideWay {
             Self::StateParent => "state-parent",
             Self::StateList => "state-list",
         }
+    }
+
+    /// Whether it is about a hold or the end of a signing. The others are about a rollover.
+    fn is_of_an_end(self) -> bool {
+        matches!(
+            self,
+            Self::Serve | Self::Leave | Self::Delete | Self::Resume
+        )
     }
 
     fn of_word(word: &str) -> Option<Self> {
@@ -501,10 +509,11 @@ impl ControlStore {
         })
     }
 
-    /// [`ControlStore::record_override`], where the person has fewer than `most` rows about rollovers of the apex
-    /// in the last `seconds`. The count and the row are one write. No prune takes these rows, so this is the
-    /// bound of what one person adds. Else it writes nothing and gives the time from which the next one has a
-    /// place. A row from later than `now` does not count, or else a clock that went back keeps a person out.
+    /// [`ControlStore::record_override`], where the person has fewer than `most` rows of the apex in the last
+    /// `seconds`. The words about a rollover count apart from those about a hold or the end of a signing. The
+    /// count and the row are one write. No prune takes these rows, so this is the bound of what one person adds.
+    /// Else it writes nothing and gives the time from which the next one has a place. A row from later than `now`
+    /// does not count, or else a clock that went back keeps a person out.
     ///
     /// # Errors
     ///
@@ -513,26 +522,36 @@ impl ControlStore {
         &self,
         new: &NewOverride<'_>,
         now: UnixSeconds,
-        (most, seconds): (NonZeroU32, u32),
+        bound: (NonZeroU32, u32),
     ) -> Result<Option<UnixSeconds>, StoreError> {
         whole(new)?;
         not_a_resume(new)?;
-        let seconds = i64::from(seconds);
-        let since = now.value().saturating_sub(seconds);
         self.queued(Length::Short, |transaction| {
-            let ask = params![new.apex, since, now.value(), new.actor, most.get() - 1];
-            let oldest: Option<i64> = transaction
-                .query_row(OLDEST_OF_THE_MOST, ask, |row| row.get(0))
-                .optional()
-                .map_err(|error| failed(&error))?;
-            if let Some(oldest) = oldest {
-                return Ok(Some(UnixSeconds::new(oldest.saturating_add(seconds))));
+            let next = next_place(transaction, (new.apex, new.actor, new.asked), now, bound)?;
+            if next.is_some() {
+                return Ok(next);
             }
             not_taken(transaction, new)?;
             none_received(transaction, new.apex)?;
             insert(transaction, new, now, None)?;
             Ok(None)
         })
+    }
+
+    /// The time from which `actor` can say one more word of the kind of `asked` about `apex`, or `None` where it
+    /// has a place at `now`, as [`ControlStore::record_bounded`] counts. The write that follows does not ask it
+    /// again, so the caller holds each other writer of these rows off until then.
+    ///
+    /// # Errors
+    ///
+    /// A read that failed.
+    pub fn next_override(
+        &self,
+        asks: (&[u8], &str, OverrideWay),
+        now: UnixSeconds,
+        bound: (NonZeroU32, u32),
+    ) -> Result<Option<UnixSeconds>, StoreError> {
+        next_place(&self.lock(), asks, now, bound)
     }
 
     /// Give the row of `new` the end `end` at `now`, and give the row that stands after it. A row
@@ -643,6 +662,24 @@ fn taken(command: &CommandId) -> StoreError {
     StoreError::OverrideTaken {
         command: command.to_string(),
     }
+}
+
+/// [`ControlStore::next_override`] on `connection`.
+fn next_place(
+    connection: &rusqlite::Connection,
+    (apex, actor, asked): (&[u8], &str, OverrideWay),
+    now: UnixSeconds,
+    (most, seconds): (NonZeroU32, u32),
+) -> Result<Option<UnixSeconds>, StoreError> {
+    let (now, seconds) = (now.value(), i64::from(seconds));
+    let since = now.saturating_sub(seconds);
+    let kind = asked.is_of_an_end();
+    let ask = params![apex, since, now, actor, most.get() - 1, kind];
+    let oldest: Option<i64> = connection
+        .query_row(OLDEST_OF_THE_MOST, ask, |row| row.get(0))
+        .optional()
+        .map_err(|error| failed(&error))?;
+    Ok(oldest.map(|oldest| UnixSeconds::new(oldest.saturating_add(seconds))))
 }
 
 /// Refuse to apply a `resume` that names no end.

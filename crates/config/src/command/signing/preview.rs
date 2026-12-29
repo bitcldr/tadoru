@@ -21,6 +21,7 @@ use super::renew::{End, shared};
 use super::show::{KeyFaultKind, SigningStop};
 use super::source_at::{FileMark, Found, NamedZone, Records};
 use super::version::{NotMade, algorithm_of, keys_fit, reusable};
+use super::word_bound::says_too_many_ends;
 use crate::PrintedCommand;
 use crate::command::applying::{Applying, Locked, Purpose};
 use crate::command::handles::SigningHandle;
@@ -81,6 +82,12 @@ pub enum OverrideError {
     /// The store did not take its row, and nothing is done without one.
     #[error("nothing was changed, because the audit did not take it: {0}")]
     NotRecorded(String),
+    /// The account is at its bound. No row says this refusal.
+    #[error("{}", says_too_many_ends(apex, *next, "override"))]
+    TooMany {
+        apex: Name<'static>,
+        next: UnixSeconds,
+    },
     /// Its row says that it was not carried out.
     #[error("the override {command} was not carried out: {problem}")]
     Failed { command: CommandId, problem: String },

@@ -3,7 +3,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use state::{AuditState, EndsMark, OverrideEnd, OverrideRow};
+use state::{AuditState, EndsMark, OverrideEnd, OverrideRow, OverrideWay};
 use tadoru_core::account::Role;
 use tadoru_core::rights::Rights;
 
@@ -19,6 +19,7 @@ use crate::command::signing::first::{OLD_DS_IS_GONE, OldDsWay};
 use crate::command::signing::on::{KeyOutcome, SignOn, SignOnError};
 use crate::command::signing::serial_room::Signs;
 use crate::command::signing::turn::OldDsGone;
+use crate::command::signing::word_bound::tests::{is_refused, says};
 
 /// The mark of the ends that are open now.
 fn mark(server: &Server) -> Option<EndsMark> {
@@ -202,6 +203,65 @@ fn an_import_after_an_end_names_signing_off() {
         said.contains("run tadoru zone signing off example-test, import the key"),
         "{said}"
     );
+}
+
+/// An admin at the bound of a day gives no more words that an old DS record is gone, also where the last one of
+/// them came between the look and the write. The audit has no row of the refusal, and the socket gives the word.
+/// The last one of a day clears the ends, and a repeat gets its answer.
+/// Breaks: the word has no bound. The first look alone asks for it. The socket has it.
+#[test]
+fn an_admin_has_a_bound_of_words_of_a_day() {
+    let admin = || account(Rights::of_role(Role::Admin), 0);
+    let fills = |manager: &ConfigManager, count| {
+        let apex = dns_proto::Name::from_text(APEX).unwrap();
+        let actor = tadoru_core::Acting::server();
+        says(manager, (&apex, actor.id(), OverrideWay::Resume), count);
+    };
+    for (at, zone) in Ended::all()
+        .into_iter()
+        .chain([Ended::waits as fn() -> Ended])
+        .enumerate()
+    {
+        for late in [false, true] {
+            let zone = zone();
+            let case = format!("{}, late: {late}", zone.case);
+            let server = zone.start();
+            let open = mark(&server);
+            let ask = gone(on(), open);
+            fills(&server.manager, 199);
+            // The word alone needs one turn.
+            let hooked = match late && at < 3 {
+                true => Some(outside(move |manager, run| {
+                    fills(manager, usize::from(run == 1))
+                })),
+                false => {
+                    fills(&server.manager, 1);
+                    None
+                }
+            };
+            let refused = server.on_by("k", &ask, admin()).unwrap_err();
+            drop(hooked);
+            let SignOnError::TooMany { next, .. } = &refused else {
+                panic!("{case}: {refused:?}");
+            };
+            is_refused(&server.manager, *next, &refused.to_string(), "on");
+            let id = CommandId::new("k").unwrap();
+            let has_row = server.manager.control.get(&id).unwrap().is_some();
+            // A change that is refused in a later turn can have its row as failed.
+            assert!(late || !has_row, "{case}");
+            assert!(word(&server, "k").is_none(), "{case}");
+            assert!(!is_signed(&server) && mark(&server) == open, "{case}");
+            server.on("socket", &ask).unwrap();
+            assert_eq!(mark(&server), None, "{case}");
+        }
+        let zone = zone();
+        let server = zone.start();
+        let ask = gone(on(), mark(&server));
+        fills(&server.manager, 199);
+        let done = server.on_by("k", &ask, admin()).unwrap();
+        assert_eq!(mark(&server), None, "{}", zone.case);
+        assert_eq!(server.on_by("k", &ask, admin()).unwrap(), done);
+    }
 }
 
 /// The role is asked for again in the turn that writes the word. An admin whose rights are too old by

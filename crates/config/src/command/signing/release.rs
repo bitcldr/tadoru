@@ -22,6 +22,7 @@ use state::{
     AuditState, MAX_TEXT, NewOverride, OverrideEnd, OverrideWay, ServedKey, SigningRelease,
     StoreError,
 };
+use tadoru_core::rights::Authority;
 use tadoru_core::{Acting, Clock, CommandId, Revision, UnixSeconds};
 use zone::sign::SignatureTimes;
 use zone::signed_file::Change;
@@ -47,7 +48,7 @@ use crate::command::handles::{SigningHandle, StoppedHandle};
 use crate::command::journal::updates::Head;
 use crate::command::witness::apex_key;
 use crate::command::witness::lists::PublishedAs;
-use crate::command::{CommandError, ConfigManager, HostClock, Locked};
+use crate::command::{By, CommandError, ConfigManager, HostClock, Locked};
 
 /// Who says the time.
 #[derive(Clone, Copy)]
@@ -64,6 +65,7 @@ pub(in crate::command) struct NewRelease<'a> {
     pub(in crate::command) actor: &'a str,
     /// Who the same person is, for the audit alone.
     pub(in crate::command) by: &'a Acting,
+    pub(in crate::command) authority: &'a Authority,
     pub(in crate::command) apex: &'a Name<'a>,
     pub(in crate::command) ask: &'a AskId,
     pub(in crate::command) teller: Teller<'a>,
@@ -230,14 +232,15 @@ impl SigningHandle<'_> {
     pub fn release_hold(
         &self,
         command: &CommandId,
-        (actor, by): (&str, &Acting),
+        (actor, by): (&str, &By),
         apex: &Name<'_>,
         ask: &AskId,
     ) -> Result<String, OverrideError> {
         self.manager.release_hold(&NewRelease {
             command,
             actor,
-            by,
+            by: &by.2,
+            authority: &by.1,
             apex,
             ask,
             teller: Teller::Server,
@@ -266,6 +269,7 @@ impl StoppedHandle<'_> {
             command,
             actor,
             by,
+            authority: &Authority::Socket,
             apex,
             ask,
             teller: Teller::Stopped(clock),
@@ -658,7 +662,10 @@ impl Locked<'_> {
             let held = self.hold_witness_stopped();
             held.map_err(|error| OverrideError::Refused(error.to_string()))?;
         }
-        self.record_release(&row, now)?;
+        if let Some(next) = self.record_word(&row, ask.authority, now)? {
+            let apex = ask.apex.clone().into_owned();
+            return Err(OverrideError::TooMany { apex, next });
+        }
 
         let active = noted.revision;
         let (file, serve) = match &mut version {

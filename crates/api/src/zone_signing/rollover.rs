@@ -970,6 +970,7 @@ fn override_refusal(caller: &auth::Caller, id: &ZoneId, error: &OverrideError) -
         | OverrideError::Lost
         | OverrideError::NoKeyFiles
         | OverrideError::Refused(_)
+        | OverrideError::TooMany { .. }
         | OverrideError::Failed { .. } => refused(told()),
     }
 }

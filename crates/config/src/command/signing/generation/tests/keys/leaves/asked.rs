@@ -3,9 +3,11 @@
 
 use dns_proto::Name;
 use state::{AuditState, OverrideWay};
-use tadoru_core::rights::Authority;
+use tadoru_core::account::Role;
+use tadoru_core::rights::{Authority, Rights};
 use tadoru_core::{Acting, ChangeOrigin};
 
+use super::super::on::account;
 use super::*;
 use crate::command::signing::ask::AskId;
 use crate::command::signing::end_signing::NewEnd;
@@ -13,6 +15,7 @@ use crate::command::signing::lost::KEYS_DIR;
 use crate::command::signing::preview::hooks::RECORDS_READ;
 use crate::command::signing::preview::{OfferedWay, OverrideError};
 use crate::command::signing::source_at::Found;
+use crate::command::signing::word_bound::tests::{is_refused, says};
 use crate::watcher::Reconciler;
 
 const ENDED: &str = "the signing ended";
@@ -140,6 +143,55 @@ fn a_person_ends_the_signing_of_a_zone() {
                 );
             }
         }
+    }
+}
+
+/// An account at its bound of a day ends no signing, of a zone that serves and of a held name. It has no row of
+/// that, and the socket ends it. The last word of the day ends it too, and a repeat gets its answer.
+/// Breaks: the end of a signing has no bound. The socket has it. It is asked before the stored answer.
+#[test]
+fn an_account_has_a_bound_of_ends_of_a_signing() {
+    let end = |server: &Server, authority, ask: &AskId| {
+        let (origin, _, acting) = by_admin();
+        server.manager.end_signing(&NewEnd {
+            command: &CommandId::new("leave").unwrap(),
+            actor: "a-1",
+            by: &(origin, authority, acting),
+            apex: &name(APEX),
+            way: OverrideWay::Leave,
+            ask,
+        })
+    };
+    let admin = || account(Rights::of_role(Role::Admin), 0);
+    let zone = || {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        server.save("on", replace(META, &signed_for(14))).unwrap();
+        (zoned, server)
+    };
+    let held = || {
+        let (_, payload, after) = ways().into_iter().next().unwrap();
+        let zoned = Zoned::held_after(payload, after, "none");
+        let server = zoned.start();
+        (zoned, server)
+    };
+    for made in [&zone as &dyn Fn() -> (Zoned, Server), &held] {
+        let (_zoned, server) = made();
+        let of = (&name(APEX), "a-1", OverrideWay::Delete);
+        says(&server.manager, of, 200);
+        let refused = end(&server, admin(), &server.offers().unwrap()).unwrap_err();
+        let OverrideError::TooMany { next, .. } = &refused else {
+            panic!("{refused:?}");
+        };
+        is_refused(&server.manager, *next, &refused.to_string(), "override");
+        assert_eq!(server.audit("leave"), None);
+        end(&server, Authority::Socket, &server.offers().unwrap()).unwrap();
+
+        let (_zoned, server) = made();
+        says(&server.manager, of, 199);
+        let ask = server.offers().unwrap();
+        let answer = end(&server, admin(), &ask).unwrap();
+        assert_eq!(end(&server, admin(), &ask), Ok(answer));
     }
 }
 

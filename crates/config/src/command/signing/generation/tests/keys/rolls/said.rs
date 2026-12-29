@@ -149,7 +149,11 @@ impl Server {
         let Some((_, OfferedWay::Open { ask, .. })) = serve else {
             panic!("the hold can end: {:?}", shown.ways);
         };
-        let by = ("a", &tadoru_core::Acting::socket("a"));
+        let origin = ChangeOrigin::Api {
+            user: String::from("a"),
+        };
+        let acting = tadoru_core::Acting::socket("a");
+        let by = ("a", &(origin, Authority::Socket, acting));
         let release = CommandId::new("release").unwrap();
         signing.release_hold(&release, by, &apex, ask).unwrap();
     }

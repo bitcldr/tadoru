@@ -539,6 +539,7 @@ fn the_words_of_one_person_have_a_bound() {
         OverrideWay::CancelRollover,
         OverrideWay::StateServer,
         OverrideWay::StateParent,
+        OverrideWay::StateList,
     ];
     for way in ways {
         assert_eq!(put("f", 6, APEX, own, way, past(30), 2), Some(past(100)));
@@ -551,13 +552,38 @@ fn the_words_of_one_person_have_a_bound() {
     );
     assert_eq!(put("h", 8, APEX, own, server, past(100), 3), None);
 
-    // Each of the four counts.
-    for (audit, way) in (20..).zip(ways) {
-        let (one, two) = (format!("one-{audit}"), format!("two-{audit}"));
+    // Each one counts for its own kind, and none for the other one.
+    let ends = [
+        OverrideWay::Serve,
+        OverrideWay::Leave,
+        OverrideWay::Delete,
+        OverrideWay::Resume,
+    ];
+    let kinds = [(&ways[..], &ends[..]), (&ends, &ways)];
+    let each = kinds
+        .into_iter()
+        .flat_map(|(own, other)| own.iter().map(move |way| (*way, own, other)));
+    for (audit, (way, own, other)) in (20..).zip(each) {
         let actor = format!("each-{audit}");
-        assert_eq!(put(&one, audit, APEX, &actor, way, past(200), 1), None);
-        let next = put(&two, 30, APEX, &actor, server, past(210), 1);
-        assert_eq!(next, Some(past(300)), "{way:?}");
+        let one = command(&format!("one-{audit}"));
+        let row = NewOverride {
+            actor: &actor,
+            asked: way,
+            ..new(&one, audit, APEX)
+        };
+        let failed = OverrideEnd::Failed("no");
+        ledger.end_override(&row, failed, past(200)).unwrap();
+        let next = |way| {
+            let bound = (std::num::NonZeroU32::MIN, 100);
+            let asks = (APEX, &*actor, way);
+            ledger.next_override(asks, past(210), bound).unwrap()
+        };
+        let has = |kind: &[OverrideWay], at| kind.iter().all(|way| next(*way) == at);
+        assert!(has(own, Some(past(300))), "{way:?}");
+        assert!(has(other, None), "{way:?}");
+        let two = format!("two-{audit}");
+        let refused = put(&two, 60, APEX, &actor, own[0], past(210), 1);
+        assert_eq!(refused, Some(past(300)), "{way:?}");
     }
 
     let most = std::num::NonZeroU32::MIN;
@@ -576,7 +602,7 @@ fn the_words_of_one_person_have_a_bound() {
     let mut plan = connection
         .prepare(&format!("EXPLAIN QUERY PLAN {OLDEST_OF_THE_MOST}"))
         .unwrap();
-    let ask = rusqlite::params![APEX, 0, 1, own, 0];
+    let ask = rusqlite::params![APEX, 0, 1, own, 0, false];
     let steps = plan.query_map(ask, |row| row.get::<_, String>(3)).unwrap();
     let steps: Vec<String> = steps.map(Result::unwrap).collect();
     let search = "SEARCH signing_overrides USING INDEX signing_overrides_by_apex \

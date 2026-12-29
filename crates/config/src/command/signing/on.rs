@@ -16,7 +16,7 @@ use signer::{
     RolloverState, SigningAlgorithm, StoredKey,
 };
 use state::{AuditState, EndsMark, KeysKind, KeysRow, OpenEnds, OverrideWay, Recorded};
-use tadoru_core::rights::{Authority, Touched, Word};
+use tadoru_core::rights::{Touched, Word};
 use tadoru_core::{Again, CommandId, CommandState, Revision, UnixSeconds};
 use zone::signed_file::Denial;
 use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
@@ -34,6 +34,7 @@ use super::show::word_of;
 use super::stands::{InPlace, Stands};
 use super::turn::OldDsGone;
 use super::version::algorithm_of;
+use super::word_bound::says_too_many_ends;
 use crate::command::StoppedHandle;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
@@ -271,6 +272,12 @@ pub enum SignOnError {
         apex: Name<'static>,
         ends: OpenEnds,
         way: OldDsWay,
+    },
+    /// The account is at its bound of such words, and nothing changed.
+    #[error("{}", says_too_many_ends(apex, *next, "on"))]
+    TooMany {
+        apex: Name<'static>,
+        next: UnixSeconds,
     },
     /// The zone has no signature, and its serial leaves too few for one.
     #[error("the zone {zone} is not signed: {}", .short.says(.apex, Signs::Change))]
@@ -870,8 +877,8 @@ impl ConfigManager {
     }
 
     /// The ends of the signing of the name `apex` for which `on` has the word of the person, or `None`
-    /// where the name has none. `authority` is asked in each turn, so an account that lost the role since
-    /// its last read gives no such word.
+    /// where the name has none. `by` is asked in each turn, so an account that lost the role since its last
+    /// read gives no such word, and one at its bound gives no more.
     ///
     /// # Errors
     ///
@@ -880,16 +887,20 @@ impl ConfigManager {
         &self,
         on: &SignOn,
         apex: &Name<'static>,
-        authority: &Authority,
+        by: &By,
     ) -> Result<Option<(Name<'static>, OpenEnds)>, SignOnError> {
         let Some(ends) = self.control.open_ends(&apex_key(apex))? else {
             return on.has_no_word().map(|()| None);
         };
         let way = match on.old_ds_is_gone {
-            _ if !authority.allows(&Touched::AdminOnly { needs: Word::Role }) => {
-                OldDsWay::AskAnAdmin
+            _ if !by.1.allows(&Touched::AdminOnly { needs: Word::Role }) => OldDsWay::AskAnAdmin,
+            Some(mark) if mark == ends.mark => {
+                let apex = apex.clone();
+                return match self.next_resume(by, &apex)? {
+                    Some(next) => Err(SignOnError::TooMany { apex, next }),
+                    None => Ok(Some((apex, ends))),
+                };
             }
-            Some(mark) if mark == ends.mark => return Ok(Some((apex.clone(), ends))),
             Some(_) => OldDsWay::AnswerAgain,
             None => OldDsWay::Answer,
         };
@@ -969,7 +980,7 @@ impl ConfigManager {
             let (zone, apex) = (id.clone(), apex.clone());
             return Err(SignOnError::NoSerialRoom { zone, apex, short });
         }
-        let ends = self.ends_of(on, apex, &by.1)?;
+        let ends = self.ends_of(on, apex, by)?;
         let found = |way| Found { way, ends };
         match &place {
             InPlace::Reads(reads, _) if !on.new_key && reads.agrees(&policy) => {

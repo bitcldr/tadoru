@@ -806,7 +806,7 @@ impl World {
         let config::OfferedWay::Open { ask, .. } = way else {
             panic!("{way:?}\n{}", self.story());
         };
-        let by = Acting::server();
+        let by = Self::a_person();
         signing
             .release_hold(&command, ("a", &by), &name(APEX), &ask)
             .unwrap();

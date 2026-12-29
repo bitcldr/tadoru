@@ -18,6 +18,7 @@ use crate::command::signing::renew::hooks::BEFORE_SETTLE;
 use crate::command::signing::run::TurnBudget;
 use crate::command::signing::start::tests::Fixture;
 use crate::command::signing::turn::hooks;
+use crate::command::signing::word_bound::tests::{is_refused, says};
 use crate::command::tests::{replace, roots_of};
 use crate::command::witness::restore_keys::tests::{Files, key};
 use crate::command::witness::tests::sweeps::clock_with;
@@ -74,6 +75,7 @@ impl Server {
             command: &command(by),
             actor: "a",
             by: &Acting::socket("a"),
+            authority: &Authority::Socket,
             apex: &name(APEX),
             ask,
             teller: Teller::Server,
@@ -435,6 +437,7 @@ fn a_request_sent_again_during_the_run_is_not_settled() {
                 command: &command("r1"),
                 actor,
                 by: &Acting::socket(actor),
+                authority: &Authority::Socket,
                 apex: &name(APEX),
                 ask: &ask,
                 teller: Teller::Server,
@@ -991,12 +994,66 @@ fn a_command_belongs_to_one_override() {
             command: &command("r1"),
             actor,
             by: &Acting::socket(actor),
+            authority: &Authority::Socket,
             apex: &name(apex),
             ask: &ask,
             teller: Teller::Server,
             rests: None,
         });
         assert_eq!(says, Err(OverrideError::OtherCommand(command("r1"))));
+    }
+}
+
+/// An account ends the hold with its last word of a day, and a repeat of it gets its answer. An account at the
+/// bound changes nothing and has no row of that. The words about a rollover are not in its way, and neither the
+/// socket nor the server has the bound.
+/// Breaks: the end of a hold has no bound. A word about a rollover counts too. The socket has the bound. The
+/// bound is asked before the stored answer.
+#[test]
+fn an_account_has_a_bound_of_ends_of_a_hold() {
+    let account = || Authority::Account {
+        rights: tadoru_core::rights::Rights::of_role(tadoru_core::account::Role::Admin),
+        word: tadoru_core::rights::Word::Role,
+        read: std::time::Instant::now(),
+    };
+    for (before, authority, ends) in [
+        (199, account(), true),
+        (200, account(), false),
+        (200, Authority::Socket, true),
+        (200, Authority::Server, true),
+    ] {
+        let case = format!("{before} {authority:?}");
+        let (fixture, files) = held();
+        let server = Server::of(&fixture, &files, Clock::Synchronized);
+        let apex = name(APEX);
+        says(&server.manager, (&apex, "a", OverrideWay::Leave), before);
+        says(&server.manager, (&apex, "a", OverrideWay::Finish), 1);
+        let ask = server.ask();
+        let release = || {
+            server.manager.release_hold(&NewRelease {
+                command: &command("r1"),
+                actor: "a",
+                by: &Acting::socket("a"),
+                authority: &authority,
+                apex: &apex,
+                ask: &ask,
+                teller: Teller::Server,
+                rests: None,
+            })
+        };
+        let done = release();
+        assert_eq!(server.facts("r1").0, !ends, "{case}: {done:?}");
+        if ends {
+            assert_eq!(release(), done, "{case}");
+            continue;
+        }
+        let refused = done.unwrap_err();
+        let OverrideError::TooMany { next, .. } = &refused else {
+            panic!("{case}: {refused:?}");
+        };
+        is_refused(&server.manager, *next, &refused.to_string(), "override");
+        assert_eq!(server.state("r1"), None);
+        assert!(server.serves().is_err());
     }
 }
 

@@ -438,7 +438,11 @@ fn a_held_name_with_no_table_has_a_way_out() {
         panic!("{:?}", serve());
     };
     let name = CommandId::new("serve").unwrap();
-    let by = tadoru_core::Acting::server();
+    let origin = crate::command::ChangeOrigin::Api {
+        user: String::from("a"),
+    };
+    let socket = crate::command::Authority::Socket;
+    let by = (origin, socket, tadoru_core::Acting::server());
     let signing = server.manager.zones().signing();
     signing
         .release_hold(&name, ("a", &by), &apex, &ask)

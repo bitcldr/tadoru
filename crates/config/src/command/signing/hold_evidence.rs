@@ -11,6 +11,7 @@ use std::time::Instant;
 use dns_proto::Name;
 use signer::{DsSet, KeyFile, KeyFileId, ParentEvidence};
 use state::{HoldWord, OverrideWay, ServedKey};
+use tadoru_core::rights::Authority;
 use tadoru_core::{Acting, CommandId};
 use zone::ZoneId;
 use zone_store::zone_clock::{Ask, WaitLook};
@@ -80,6 +81,7 @@ impl SigningHandle<'_> {
             command: &command,
             actor: ACTOR,
             by: &Acting::server(),
+            authority: &Authority::Server,
             apex,
             ask: &ask,
             teller: Teller::Server,

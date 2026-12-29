@@ -57,6 +57,7 @@ mod unproven;
 pub(super) mod unsettled;
 pub(super) mod version;
 mod walk;
+mod word_bound;
 pub(in crate::command) mod write;
 
 pub(in crate::command) use admission::Admission;
