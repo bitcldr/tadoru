@@ -16,6 +16,7 @@ pub(in crate::cli) mod zone_catalog;
 pub(in crate::cli) mod zone_convert;
 pub(in crate::cli) mod zone_key;
 pub(in crate::cli) mod zone_override;
+pub(in crate::cli) mod zone_rollover;
 pub(in crate::cli) mod zone_signing;
 
 /// The kind that `zone create` makes.

@@ -48,7 +48,7 @@ fn body(asks: Settings) -> String {
 
 /// What one try got. A change that is not at its end is a lost answer: the same request goes again with the
 /// same key, and no later answer says that nothing changed.
-fn settled(answer: Answer) -> Result<Answer, String> {
+pub(in crate::cli) fn settled(answer: Answer) -> Result<Answer, String> {
     let kind = crate::cli::problem_type(&answer);
     match answer.status == 409 && kind.as_deref() == Some("/problems/not-settled") {
         true => Err(named(&answer)),

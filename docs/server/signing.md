@@ -73,8 +73,44 @@ anchor yourself.
 The server renews the signatures by itself. `tadoru health` reports `renewal_failing` where a renewal is late,
 and `expire_too_long` where the EXPIRE of the zone is too long. Keep the time client running.
 
-This version does not change the key of a signed zone, and it does not change its `algorithm`, `split_keys`
-or `denial`. It also refuses a record with a TTL above 4 days.
+This version does not change the `algorithm`, `split_keys` or `denial` of a signed zone. It also refuses a record
+with a TTL above 4 days.
+
+## Change the key of a zone
+
+Change the key if somebody else can have it, or if your rules ask for a new one. The zone stays signed the whole
+time. The change of the key that the parent names takes about 2 weeks or more, and you must change the DS records in
+between.
+
+1. Start the change. For a zone with `split_keys = true`, use `--role ksk`:
+
+   ```bash
+   tadoru zone signing rollover start home-arpa --role csk
+   ```
+
+2. Run `tadoru zone signing show <zone-id>` each day. While `next` says to wait, change nothing at the parent.
+3. When it prints steps for the parent zone, do the first one. Before each later step, run the command again. Do
+   the steps in their order. A step that takes a DS record out has a condition, so make sure of that first.
+4. Wait until the old key goes. The server takes that last step by itself. The lines on the change are then gone.
+
+If a resolver has the old key as a trust anchor, give it the new key before the last step.
+
+To go back, run `tadoru zone signing rollover cancel <zone-id>`. You can do that until the last step. The new key
+then goes, and `show` says what to change at the parent. To go on after all, run
+`tadoru zone signing rollover finish <zone-id>`.
+
+If a server gives no answer, `show` can offer a command with `rollover confirm`. Run it only after you looked at
+that server yourself. [`tadoru zone`](cli.md#tadoru-zone) has each of these commands.
+
+The server refuses a start in these cases:
+
+- The zone is held, stopped or frozen.
+- The first DS record of the zone is not ready. `show` then gives it the state `wait`.
+- The zone has RSA keys, because the server makes no RSA key.
+- The zone has more than 650,000 records with both keys. Take records out of the zone first.
+
+The server replaces the zone signing key (ZSK) of a zone with `split_keys = true` by itself. To replace it earlier,
+use `--role zsk`. No DS record changes then, so you do nothing at the parent.
 
 ## Change the records of a signed zone
 

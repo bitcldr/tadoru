@@ -100,7 +100,7 @@ pub(super) fn run(
     }
 }
 
-fn name(text: &str) -> Option<Name<'static>> {
+pub(super) fn name(text: &str) -> Option<Name<'static>> {
     Name::from_text(text).map(Name::into_owned)
 }
 
@@ -131,6 +131,16 @@ fn agreed(
         })?;
     let ask = offered
         .map_err(|reason| format!("nothing was changed, because {option} is closed: {reason}"))?;
+    typed_apex(&apex, typed, input).map(|_| ask)
+}
+
+/// The apex as the person typed it: `typed` of the command line, or a line of the terminal. Any other name is
+/// refused.
+pub(super) fn typed_apex(
+    apex: &Name<'_>,
+    typed: Option<&str>,
+    mut input: Input,
+) -> Result<String, String> {
     let typed = match typed {
         Some(typed) => String::from(typed),
         None if input.terminal => {
@@ -149,7 +159,7 @@ fn agreed(
         }
     };
     match name(typed.trim()).filter(|_| !typed.trim().is_empty()) {
-        Some(typed) if typed == apex => Ok(ask),
+        Some(name) if name == *apex => Ok(typed.trim().to_owned()),
         _ => Err(format!(
             "nothing was changed, because {:?} is not the name {apex}",
             typed.trim()

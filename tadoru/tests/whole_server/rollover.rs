@@ -1,5 +1,6 @@
 //! The change of a key of a zone through the API of the binary: the start, the choice of the key that stays, a
-//! statement, each repeat, and what the audit has of them.
+//! statement, each repeat, and what the audit has of them. The commands of the command line do the same with no
+//! terminal.
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -231,4 +232,105 @@ fn a_person_changes_a_key_and_thinks_again() {
     assert_eq!((late.0, &*late.1), (409, "signing-changed"), "{late:?}");
     assert_eq!(person.rows("overrides", "state-parent"), 0);
     server.stop();
+}
+
+/// Run `tadoru zone signing` with `words`, with no terminal and an empty input. It gives the exit code and all that
+/// it printed.
+fn ran(root: &Root, words: &str) -> (Option<i32>, String) {
+    let done = std::process::Command::new(lists::NEW)
+        .args(["zone", "signing"])
+        .args(words.split(' '))
+        .arg("--data-dir")
+        .arg(&root.node.dir)
+        .arg("--runtime-dir")
+        .arg(root.node.dir.join("run"))
+        .env("TADORU_TEST_SIGNING", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("the command runs");
+    let printed = [done.stdout, done.stderr].concat();
+    (
+        done.status.code(),
+        String::from_utf8(printed).expect("text"),
+    )
+}
+
+/// The read of the signing of the zone, once the server serves it signed.
+fn signed(server: &Whole<'_>) -> Value {
+    for _ in 0..200 {
+        let read = server.api("GET", SIGNING, "");
+        if read["state"] == "signed" {
+            return read;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("the zone is not signed: {}", server.api("GET", SIGNING, ""));
+}
+
+/// A script starts the change of a key of each role: with no terminal and an empty input, the command exits with 0
+/// and the server has one key more. The choice of the key that stays needs no terminal either, and a statement
+/// that the server does not ask for changes nothing. `show --json` has the change as the API gives it.
+/// Breaks: the start asks for the name. It sends another role than the one of the command line.
+#[test]
+fn a_script_changes_a_key_of_each_role() {
+    let clock = tempfile::NamedTempFile::new().expect("a file");
+    let line = format!("clock_synchronized_file = {:?}\n", clock.path());
+    for role in ["csk", "ksk", "zsk"] {
+        let is_split = role != "csk";
+        let meta = match is_split {
+            true => format!("{META}split_keys = true\n"),
+            false => META.to_owned(),
+        };
+        let files = [
+            ("zones/example-test/zone.toml", &*meta),
+            ("zones/example-test/records.zone", RECORDS),
+        ];
+        let mut root = Root::new(&line, &files);
+        root.variable("TADORU_TEST_SIGNING", String::from("1"));
+        let server = root.start();
+        let (code, said) = ran(&root, "on example-test --new-key");
+        assert_eq!(code, Some(0), "{role}: {said}");
+        let read = signed(&server);
+        let keys = read["keys"].as_array().expect("the keys");
+        assert_eq!(keys.len(), 1 + usize::from(is_split), "{read}");
+        let of_parent = keys.iter().find(|key| key["role"] != "zsk");
+        let dnskey = of_parent.expect("a key")["dnskey"].as_str();
+        let dnskey = dnskey.expect("its record").to_owned();
+        let start = format!("rollover start example-test --role {role}");
+        let (code, said) = ran(&root, &start);
+        assert_eq!(code, Some(1), "{role}: {said}");
+        assert!(said.contains("nothing was changed"), "{role}: {said}");
+        server.stop();
+        let (code, said) = ran(&root, &start);
+        assert_eq!(code, Some(1), "{role}: {said}");
+        assert!(said.contains("Start the server"), "{role}: {said}");
+
+        end_the_first_wait(&root, &dnskey);
+        let server = root.start();
+        signed(&server);
+        let (code, said) = ran(&root, &start);
+        assert_eq!(code, Some(0), "{role}: {said}");
+        assert_eq!(said.contains("IN DS"), role != "zsk", "{said}");
+        let read = server.api("GET", SIGNING, "");
+        assert_eq!(read["rollover"]["role"], role, "{read}");
+        let now = read["keys"].as_array().map(Vec::len);
+        assert_eq!(now, Some(keys.len() + 1), "{read}");
+
+        let (code, said) = ran(&root, "rollover cancel example-test");
+        assert_eq!(code, Some(0), "{role}: {said}");
+        let word = "rollover confirm example-test --parent --confirm example.test";
+        let (code, said) = ran(&root, word);
+        assert_eq!(code, Some(1), "{role}: {said}");
+        assert!(said.contains("nothing was changed"), "{role}: {said}");
+        let read = server.api("GET", SIGNING, "");
+        assert_eq!(read["rollover"]["goal"], "cancel", "{read}");
+        let (code, shown) = ran(&root, "show example-test --json");
+        // A look can end between the two reads, so only the mark of the step compares.
+        let shown = &lists::json(&shown)["rollover"]["seen"];
+        assert_eq!((code, shown), (Some(0), &read["rollover"]["seen"]));
+        let (code, shown) = ran(&root, "show example-test");
+        assert_eq!(code, Some(0), "{shown}");
+        assert!(shown.contains("choice: the old key stays"), "{shown}");
+        server.stop();
+    }
 }

@@ -29,6 +29,7 @@ use crate::cli::zone_change::Waits;
 use crate::cli::{Roots, answering, claim, open};
 
 mod online;
+pub(super) use online::settled;
 
 /// What an import says where another process holds the state root and no server answers.
 const IMPORT_WAY_OUT: &str = "Wait until the other command ends or the server answers, then run this \
@@ -182,7 +183,7 @@ impl<'a> Stopped<'a> {
 
 /// The end of a change whose key is in its place. Where not all of it came, that is a failure, so a script
 /// stops there.
-fn ended(id: &ZoneId, said: String, is_whole: bool) -> Result<String, String> {
+pub(super) fn ended(id: &ZoneId, said: String, is_whole: bool) -> Result<String, String> {
     match is_whole {
         true => Ok(said),
         false => Err(format!(

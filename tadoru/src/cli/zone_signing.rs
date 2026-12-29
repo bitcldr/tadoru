@@ -9,7 +9,7 @@ use serde_json::Value;
 use state::Owner;
 
 use super::zone_catalog::Input;
-use super::{restore_finished, zone_id, zone_key, zone_override};
+use super::{restore_finished, zone_id, zone_key, zone_override, zone_rollover};
 use crate::cli::{Roots, answering, asking, claim};
 
 /// What a `zone signing` command asks for.
@@ -87,6 +87,14 @@ pub enum ZoneSigningCommand {
         #[arg(value_name = "ZONE")]
         zone: String,
     },
+    /// Change a key of a signed zone: start it, choose which key stays, and say what the server cannot see.
+    ///
+    /// The server must run, because it makes the signatures and asks the other servers. `tadoru zone signing
+    /// show` says how far the change is and what to do at the parent zone.
+    Rollover {
+        #[command(subcommand)]
+        what: zone_rollover::ZoneRolloverCommand,
+    },
 }
 
 /// Run `what`. It gives the name of the command and what to print, or why it did nothing.
@@ -133,6 +141,7 @@ pub(super) fn run(
             "signing off",
             roots().and_then(|roots| zone_key::off(&roots, &zone)),
         ),
+        ZoneSigningCommand::Rollover { what } => zone_rollover::run(roots, what, input),
     }
 }
 
@@ -261,8 +270,14 @@ pub(super) fn lines(answer: &Value) -> Option<Vec<String>> {
         }
     }
     if !records.is_empty() {
-        lines.push(String::from(if can_go { ADD_NOW } else { WAIT }));
+        lines.push(String::from(match can_go {
+            // The change of the key can ask for an edit while each record here waits.
+            _ if zone_rollover::shown::is_of_parent(answer) => KEY_CHANGES,
+            true => ADD_NOW,
+            false => WAIT,
+        }));
     }
+    lines.extend(zone_rollover::shown::lines(answer)?);
     for warning in answer.get("warnings")?.as_array()? {
         let code = text(warning, "code")?;
         lines.push(format!(
@@ -278,6 +293,10 @@ const WAIT: &str = "Do not add a DS record to the parent zone yet. Each server o
                     the signed zone first, and old answers must leave each cache. If you add the \
                     record too early, resolvers that check signatures refuse the zone. If the parent \
                     zone has this DS record already, leave it there.";
+
+/// What stands below the DS records while a key that the parent zone names changes.
+const KEY_CHANGES: &str = "While this key changes, the lines on the change alone say what to do at the \
+                           parent zone. Do nothing else there.";
 
 /// What stands below a DS record that can go to the parent zone.
 const ADD_NOW: &str = "Add the DS record to the parent zone now, for example at your registrar. If the \
@@ -307,7 +326,7 @@ fn wait_words(wait: &Value) -> Option<String> {
         "other_key_file" => {
             "the key file is not the one that signed last (other_key_file). Put that key file back"
         }
-        "key_change" => "a change of a key of the zone runs (key_change). Wait for its end",
+        "key_change" => "a change of a key of the zone runs (key_change)",
         "parent_routed" => {
             "a forward or a stub zone covers the parent zone, so the server does not ask the parent \
              zone and cannot say when the record can go (parent_routed). This is not a fault. For a \
@@ -382,7 +401,7 @@ fn look_lines(look: &Value) -> Option<Vec<String>> {
     Some(lines)
 }
 
-fn origin_words(code: &str) -> &str {
+pub(super) fn origin_words(code: &str) -> &str {
     match code {
         "delegation" => "named by the parent zone",
         "ns" => "named by an NS record of the zone",
@@ -404,7 +423,7 @@ fn doubt_words(code: &str) -> &str {
 }
 
 /// `seconds` as whole days and hours, rounded down.
-fn span(seconds: u64) -> String {
+pub(super) fn span(seconds: u64) -> String {
     let hours = seconds / 3_600;
     format!("{} days and {} hours", hours / 24, hours % 24)
 }

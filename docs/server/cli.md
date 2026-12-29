@@ -76,6 +76,7 @@ one command's own.
 | `zone signing import` | Works. It sends the key to the server over its socket, or writes the key file with the server stopped |
 | `zone signing on`   | Refused in this version, which cannot sign zones yet. A build that can sign asks the server |
 | `zone signing off`  | Works. It asks the server over its socket. With the server stopped it is refused |
+| `zone signing rollover` | Its `start` is refused in this version, which cannot sign zones yet. A build that can sign asks the server |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
@@ -828,6 +829,10 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone signing import` | A zone, by its directory under `zones/`  | `--key-file` and `--algorithm`                                           |
 | `zone signing on` | A zone, by its directory under `zones/`      | `--new-key`, `--algorithm`, `--denial`, `--signature-days` and `--old-ds-is-gone` |
 | `zone signing off` | A zone, by its directory under `zones/`     | none                                                                     |
+| `zone signing rollover start` | A zone, by its directory under `zones/` | `--role`                                                      |
+| `zone signing rollover finish` | A zone, by its directory under `zones/` | `--again`                                                    |
+| `zone signing rollover cancel` | A zone, by its directory under `zones/` | `--again`                                                    |
+| `zone signing rollover confirm` | A zone, by its directory under `zones/` | `--server` or `--parent`, and `--confirm`                   |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 | `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
@@ -1331,7 +1336,7 @@ The line `missing` says what the record waits for:
 | `parent_routed`  | A `[[forward]]` or a stub zone covers the parent zone, so the server does not ask the parent zone. It cannot say when the record can go | This is not a fault. For a private name, nobody has to do anything at a parent |
 | `not_served`     | The zone gives no signed answer now, for example because the server is stopped | Read the state of the zone, and correct that first |
 | `other_key_file` | The key file is not the one that signed the zone last | Put that key file back |
-| `key_change`     | A change of a key of the zone runs | Wait for its end |
+| `key_change`     | A change of a key of the zone runs | Read the lines on that change. They alone say what to do at the parent zone |
 | `other_key`      | What was proved is about another key of the zone | Wait. The wait for this key did not begin yet |
 | `facts_unknown`  | The server cannot read how far the record is | Read the log of the server |
 
@@ -1623,6 +1628,54 @@ tadoru zone signing on home-arpa --new-key
 ```
 
 For each name that is not held, the command is refused with the server stopped, and says to start it.
+
+`zone signing rollover` changes a key of a signed zone. The server must run, because it makes the signatures and
+asks the other servers. With the server stopped, each of these commands changes nothing and says so. Run them as
+the user of the server or as root. [Signed zones](signing.md#change-the-key-of-a-zone) has the steps in order.
+
+```bash
+tadoru zone signing rollover start home-arpa --role csk
+tadoru zone signing rollover finish home-arpa
+tadoru zone signing rollover cancel home-arpa
+tadoru zone signing rollover confirm home-arpa --server 192.0.2.53:53
+tadoru zone signing rollover confirm home-arpa --parent
+```
+
+| Command   | What it does |
+| --------- | ------------ |
+| `start`   | The server makes a new key beside the old one. The new key stays, if nobody cancels the change. `--role` is `csk` for a zone with one key. For a zone with `split_keys = true`, it is `ksk` or `zsk` |
+| `finish`  | You choose that the new key stays |
+| `cancel`  | You choose that the old key stays, and that the new key goes |
+| `confirm` | You say what the server cannot see. `--server` says that a server with no answer has the zone of this step. `--parent` says that the parent zone has the DS record of the key that stays, and none of the other key |
+
+`start` asks nothing, so a script can run it. It prints the DS record of the new key. Do not give that record to
+the parent zone before `zone signing show` says so. If the key is in its place and the first version with it did not
+come, the exit code is 1, and the text says why.
+
+`finish` and `cancel` change nothing if that choice is there already. With `--again`, each wait of the step then
+starts again from zero, and what you said about the step goes. Use it before you change the parent zone again. If
+you change your choice, each wait starts again too.
+
+`confirm` works only for what `zone signing show` offers. It prints what you say and what to look at first. To go on,
+type the name of the zone. Without a terminal, give the name in `--confirm`. The name is the apex, such as
+`example.org`. A wrong word can make the zone fail for each resolver that checks signatures. The audit keeps each
+choice and each word: `GET /api/audit?ledger=overrides` lists them.
+
+If the answer of the server is lost, the command sends the same request again, and the server does it once. If the
+command says that it is not known if the change came, run `zone signing show`.
+
+While a key changes, `zone signing show` also prints how far the change is:
+
+- `choice` says which key stays, and `next` says what comes now.
+- Each line `wait` says how much of a wait is over, and if its time counts now. A time that stands still waits for a
+  server that did not confirm.
+- The lines below `did not confirm at the last look` name these servers and what each one answered.
+- The steps below `to do at the parent zone` say which DS record to add and which to take out. Do them in that
+  order, and obey the condition of each step. In another order, resolvers can refuse the zone. Run the command again
+  right before you change the parent zone.
+
+These lines come from the last look of the server, which is up to an hour old. If there is no look of now, the
+command prints no step. Do not change the parent zone then.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its

@@ -570,7 +570,9 @@ fn judge(result: Result<Answer, String>, landed: &mut bool) -> Verdict {
             // A 500 that no row keeps can come after the change landed, and a try with the same
             // key finds the truth. A stored 500 says the same on every try.
             match kind_of(&answer).as_deref() {
-                Some("internal" | "row-unread" | "start-refused") => again(&answer),
+                Some("internal" | "outcome-unread" | "row-unread" | "start-refused") => {
+                    again(&answer)
+                }
                 _ => Verdict::Settled(answer),
             }
         }
