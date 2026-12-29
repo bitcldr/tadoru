@@ -409,7 +409,7 @@ impl<S: Store> Writer<S> {
         if gone_word(parent) != Evidence::OldAgain {
             return Vec::new();
         }
-        let needed = self.unsigned_needs(parent);
+        let (needed, _) = self.unsigned_needs(parent);
         let is_to_write = |row: &SigningWait| {
             let has_time = row.proved_ms > 0 || row.boot_id != [0; 16];
             has_time || row.needed_ms < needed
@@ -424,9 +424,10 @@ impl<S: Store> Writer<S> {
     /// begins again, at once. The mark goes first, so the end of signing does not rest on the row
     /// while its write runs, and the mark stays where the write does not end. The TTL of the DS set
     /// is stored with it, and alone where no row starts again, so no later wait is too short for it.
+    /// No length gets shorter here, so the write passes also where the zone stopped or is held.
     pub(super) fn ds_shown(&self, rows: &mut Rows, parent: &ParentShown) {
         let ds_ttl = parent.ds_ttl();
-        let needed = self.unsigned_needs(parent);
+        let (needed, _) = self.unsigned_needs(parent);
         let mut is_kept = false;
         for at in self.unsigned_again(rows, parent) {
             let row = &rows.waits[at];
@@ -466,7 +467,7 @@ impl<S: Store> Writer<S> {
         look: Option<WaitLook>,
     ) {
         let evidence = gone_word(parent);
-        let needed = self.unsigned_needs(parent);
+        let (needed, is_unknown) = self.unsigned_needs(parent);
         let old = (rows.waits.iter()).position(|row| row.kind == WaitKind::Unsigned);
         let Some(row) = old
             .map(|at| &rows.waits[at])
@@ -502,21 +503,34 @@ impl<S: Store> Writer<S> {
             None if evidence == Evidence::OldAgain => run.start_again(),
             None => run.cut(),
         }
+        // A wait that began with no DS record to see got the length of a TTL that nobody knows. A DS record that
+        // shows takes its time away, and the time counts again only from a look where it is gone. A resolver took each
+        // copy of it before that, so the TTLs so far give the length, where each answer of this look was read.
+        // A shorter length is refused where the zone stopped or is held. So the row takes it only once its new start is
+        // stored. If the write of that start failed, the row still has its old time, and this write makes the start again
+        // with the longer length. Until one is stored, a mark in memory alone holds the end of signing back.
+        let is_started_again = row.proved_ms == 0 && row.boot_id == [0; 16];
+        let is_known = evidence == Evidence::OldAgain && !is_unknown && !has_unjudged(parent);
         let next = SigningWait {
-            needed_ms: row.needed_ms.max(needed),
+            needed_ms: if is_known && is_started_again {
+                needed
+            } else {
+                row.needed_ms.max(needed)
+            },
             ..with_time(row, running(run))
         };
         self.put(rows, next, old, parent.ds_ttl());
     }
 
     /// The length of the wait before the zone can go unsigned, in milliseconds: as long as a
-    /// resolver can keep a DS record of the zone that it has.
-    fn unsigned_needs(&self, parent: &ParentShown) -> u64 {
+    /// resolver can keep a DS record of the zone that it has. And whether the TTL of one is not known.
+    fn unsigned_needs(&self, parent: &ParentShown) -> (u64, bool) {
         // A TTL that could not be read once stays a mark, also beside a known one.
         let largest = self.zone.ds_ttl.largest.max(parent.largest_ttl);
         let is_unknown = largest.is_none() || self.zone.ds_ttl.is_unknown || parent.ttl_unknown;
         let needed = Lengths::default().ds_after(largest, is_unknown);
-        u64::try_from(needed.as_millis()).unwrap_or(u64::MAX)
+        let needed = u64::try_from(needed.as_millis()).unwrap_or(u64::MAX);
+        (needed, is_unknown)
     }
 
     /// Keep what the look knows of the list of the servers: what the parent names, the servers that
@@ -839,6 +853,12 @@ fn gone_word(parent: &ParentShown) -> Evidence {
         ParentEvidence::Absent | ParentEvidence::AbsentUnsigned => Evidence::Confirms,
         ParentEvidence::Names(_) | ParentEvidence::Unknown => Evidence::Silent,
     }
+}
+
+/// Whether an answer of the look can hold a DS record whose TTL nobody read.
+fn has_unjudged(parent: &ParentShown) -> bool {
+    let mut servers = parent.servers.servers.iter();
+    servers.any(|(_, seen)| *seen == ParentServerSeen::Unjudged)
 }
 
 /// What a look says of servers that it has no word of.

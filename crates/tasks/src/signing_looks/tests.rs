@@ -38,6 +38,7 @@ use super::rows::HISTORY_WAIT;
 use super::*;
 use tadoru_core::ParentShowed;
 
+mod ds_wait;
 #[cfg(debug_assertions)]
 mod paced;
 #[cfg(debug_assertions)]
@@ -187,7 +188,10 @@ enum Refuses {
 fn takes_away(write: &LookWrite<'_>) -> bool {
     match *write {
         LookWrite::PutWait { wait, expect, .. } => expect.is_some_and(|old| {
-            wait.boot_id == [0; 16] && wait.proved_ms <= old.proved_ms && wait.serial == old.serial
+            wait.boot_id == [0; 16]
+                && wait.proved_ms <= old.proved_ms
+                && wait.needed_ms >= old.needed_ms
+                && wait.serial == old.serial
         }),
         LookWrite::EndWait { .. } => false,
         LookWrite::KeepServer { wait, .. } | LookWrite::KeepLost { wait, .. } => {

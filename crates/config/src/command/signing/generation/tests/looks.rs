@@ -416,6 +416,59 @@ fn only_what_takes_time_away_is_written_over_another_list() {
     }
 }
 
+/// The wait before a zone can go unsigned starts again with its length where the zone stopped or is held after the read of
+/// the look, and it takes a shorter length only in a zone that runs.
+/// Break: a shorter length passes where the zone does not run, or the new start does not.
+#[test]
+fn a_new_start_of_the_wait_to_go_unsigned_passes_a_stop_and_a_hold() {
+    let day = 24 * 60 * 60 * 1_000;
+    for what in ["runs", "stop", "hold"] {
+        let (disk, _) = Disk::signed();
+        let server = disk.start(T0);
+        let seen = looked_at(&server);
+        let counts = SigningWait {
+            kind: WaitKind::Unsigned,
+            serial: None,
+            needed_ms: 10 * day,
+            proved_ms: 9 * day,
+            ..first_wait(&seen)
+        };
+        put(&server, &seen, &counts, None).unwrap();
+        let seen = looked_at(&server);
+        match what {
+            "runs" => {}
+            "stop" => {
+                let zones = server.live.snapshot().zones.clone();
+                let stopped = zones.with_stopped(&[(id(), "test: stopped".into())]);
+                server.live.publish_zones(Arc::new(stopped), |_| {});
+            }
+            _ => hold(&disk.dir, APEX),
+        }
+        let old = &seen.waits[0];
+        let again = SigningWait {
+            proved_ms: 0,
+            boot_id: [0; 16],
+            ..old.clone()
+        };
+        let shorter = SigningWait {
+            needed_ms: 7 * day,
+            ..again.clone()
+        };
+        if what != "runs" {
+            let written = put(&server, &seen, &shorter, Some(old));
+            assert!(is_changed(&written), "{what}: {written:?}");
+            assert_eq!(rows(&disk).waits[0].proved_ms, 9 * day, "{what}");
+        }
+        let revision = put(&server, &seen, &again, Some(old)).unwrap().unwrap();
+        let again = SigningWait { revision, ..again };
+        let written = put(&server, &seen, &shorter, Some(&again));
+        let needed = if what == "runs" { 7 * day } else { 10 * day };
+        assert_eq!(written.is_ok(), what == "runs", "{what}: {written:?}");
+        let row = &rows(&disk).waits[0];
+        assert_eq!((row.needed_ms, row.proved_ms), (needed, 0), "{what}");
+    }
+}
+
 /// The read gives the serial of the version that brought the key file, and a look keeps the age of
 /// the active ZSK, which a hold refuses.
 /// Breaks: the read gives no serial. The write keeps nothing, or passes a hold.
