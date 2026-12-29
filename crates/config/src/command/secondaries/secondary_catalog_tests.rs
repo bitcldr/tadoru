@@ -547,5 +547,49 @@ fn the_list_of_the_secondaries_refuses_what_the_record_does_not_hold() {
     assert!(said.contains("does not match what was recorded"), "{said}");
     open(&zones.join("shop-b"), 0o700);
     std::fs::remove_file(&last).unwrap();
-    refused(&snapshot, "shop-b");
+    let said = refused(&snapshot, "shop-b");
+    assert!(said.contains("zones/shop-b/zone.toml"), "{said}");
+}
+
+/// A member whose catalog has a `zone.toml` with other bytes than recorded, or none, is refused with
+/// the words of [`ConfigManager::file_of`] for the file of the catalog. The list holds the member
+/// alone, so no look at the catalog itself comes first. Break: a file of a catalog that does not
+/// read counts as none.
+#[test]
+fn a_member_is_refused_for_the_damaged_file_of_its_catalog() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (_dir, manager) = manager();
+    let live = std::sync::Arc::new(settings::live::Live::starting());
+    let manager = manager.with_live(std::sync::Arc::clone(&live));
+    with_members(&manager);
+    let mut snapshot = settings::live::Snapshot::clone(&live.snapshot());
+    snapshot.secondaries =
+        std::sync::Arc::new(std::iter::once(zone::ZoneId::new("shop-b").unwrap()).collect());
+    let list = || manager.zones().secondaries(&snapshot);
+    assert_eq!(list().expect("the files read").len(), 1);
+
+    let catalog = std::path::Path::new("zones/catalog/zone.toml");
+    let there = manager
+        .generations
+        .directory(snapshot.revision)
+        .join(catalog);
+    let refused = || {
+        let by_file = manager.file_of(snapshot.revision, catalog).unwrap_err();
+        let crate::command::copies::LoadRefused::Revision(by_list) = list().unwrap_err() else {
+            panic!("another refusal");
+        };
+        assert_eq!(by_list.to_string(), by_file.to_string());
+        by_list.to_string()
+    };
+    let open = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    open(&there, 0o600);
+    std::fs::write(&there, PARENT.replace("900", "901")).unwrap();
+    let said = refused();
+    assert!(said.contains("does not match what was recorded"), "{said}");
+    open(there.parent().unwrap(), 0o700);
+    std::fs::remove_file(&there).unwrap();
+    let said = refused();
+    assert!(said.contains("zones/catalog/zone.toml"), "{said}");
 }
