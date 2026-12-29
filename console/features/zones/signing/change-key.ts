@@ -21,7 +21,7 @@ const ROLES = ["csk", "ksk", "zsk"] as const satisfies readonly AskedRole[]
 const RSA = "rsasha256"
 
 // One key that can change. `why` stands in the place of the button, and null gives the button.
-export type StartOffer = { role: AskedRole; button: Phrase; why: Phrase | null }
+export type StartOffer = { role: AskedRole; why: Phrase | null }
 
 // `changes` is the right to change this zone. `decides` is an administrator, who alone changes a key that the
 // parent zone names.
@@ -31,7 +31,6 @@ export function startOffers(signing: ZoneSigning, context: StartContext): StartO
   if (!context.changes || signing.state !== "signed" || signing.rollover !== undefined) return []
   return ROLES.filter((role) => signing.keys.some((key) => key.role === role)).map((role) => ({
     role,
-    button: phrase(`open.${role}`),
     why: whyNot(signing, role, context),
   }))
 }
@@ -41,8 +40,9 @@ function whyNot(signing: ZoneSigning, role: AskedRole, { decides, frozen, enable
   if (role !== "zsk" && !decides) return phrase(`admin.${role}`)
   if (!enabled) return { key: "zones.signing.sign.turnOn", values: {} }
   if (frozen) return { key: "zones.signing.sign.thaw", values: {} }
-  // The DS record of the KSK counts for a ZSK too.
-  if (signing.ds.some(({ state }) => state !== "add_now")) return phrase("firstDs")
+  // The DS record of the KSK counts for a ZSK too. It is not ready for more reasons than its first wait, such as
+  // another key file, so the text sends to its section.
+  if (signing.ds.some(({ state }) => state !== "add_now")) return phrase("dsNotReady")
   if (signing.keys.some(({ algorithm }) => algorithm === RSA)) return phrase("rsa")
   return signing.key_file === undefined ? phrase("noFile") : null
 }
@@ -76,6 +76,9 @@ export function nextStart(
   return last !== null && sameValue(last.body, body) ? last : { body, key: makeKey(), unsure: false }
 }
 
+// The words of the question before a move away while nobody knows what became of a start.
+export const START_WORDS = { title: "unsaved.title", text: "zones.signing.changeKey.leaveText" }
+
 // What the form shows after a send that did not start the change.
 export type StartNotice =
   | { kind: "line"; phrase: Phrase }
@@ -83,6 +86,10 @@ export type StartNotice =
   | { kind: "problem"; problem: Problem; first: Phrase | null }
   // Nobody knows if the change started.
   | { kind: "unknown"; problem: Problem; phrase: Phrase }
+
+// A start with an unknown end. The tab keeps it while the form is closed, so an open sends the same request again.
+// With a new key, the server could make one more change after the first one came to its end.
+export type HeldStart = { role: AskedRole; last: StartSent; notice: StartNotice }
 
 export type StartStep =
   | { kind: "started" }

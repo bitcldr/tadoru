@@ -1732,7 +1732,7 @@ zone names that key. For the key that signs the records, each account that can c
 cannot change now, a line in the place of the button says why:
 
 - The zone is turned off or frozen.
-- The first DS record of the zone still waits. Wait until its section says that it can go to the parent zone.
+- The DS record of the zone is not ready. Its section says why, for example because its first wait is not over.
 - The zone has an RSA key. This server makes no such key.
 - The server cannot read the key file. Read its log.
 
@@ -1742,8 +1742,9 @@ before the last step.
 
 If the form says "The change started." with a reason, the change goes on, but the server could not make the first
 version with the new key at once. If it says "It is not known yet if this was done.", click "Change the key" again.
-This sends the same request, and it never makes a second key. If you close the form instead, the tab shows whether a
-key changes.
+This sends the same request, and it never makes a second key. If you close the form instead, the tab reads the zone
+again and says that the end is not known. Open the form again to send the same request. When the block "The key
+changes" shows, the change started.
 
 ### The key changes
 

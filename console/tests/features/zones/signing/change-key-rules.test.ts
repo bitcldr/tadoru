@@ -47,16 +47,12 @@ const text = ({ key: name }: Phrase) => String(english(name))
 const offered = (signing: ZoneSigning, context: Partial<StartContext> = {}) =>
   startOffers(signing, { ...ADMIN, ...context }).map(({ role, why }) => [role, why === null ? "button" : text(why)])
 
-test("a signed zone offers each of its keys, and names the key where there are two", () => {
+test("a signed zone offers each of its keys", () => {
   assert.deepEqual(offered(zone()), [["csk", "button"]])
   assert.deepEqual(offered(zone(TWO)), [
     ["ksk", "button"],
     ["zsk", "button"],
   ])
-  assert.deepEqual(
-    startOffers(zone(TWO), ADMIN).map(({ button }) => text(button)),
-    ["Change the key that signs the keys", "Change the key that signs the records"],
-  )
 })
 
 test("nothing is offered with no right, in another state and while a key changes", () => {
@@ -81,12 +77,12 @@ const WHY: [string, Partial<ZoneSigning>, Partial<StartContext>, RegExp][] = [
   ["a zone that is off", { ds: [ds("wait")] }, { enabled: false, frozen: true }, /^Turn on the zone first\.$/],
   ["a frozen zone", { ds: [ds("wait")] }, { frozen: true }, /^Thaw the zone first\.$/],
   [
-    "the first DS record",
+    "a DS record that is not ready",
     { ds: [ds("wait")], key_file: undefined },
     {},
-    /^The first DS record of the zone still waits/,
+    /^The DS record of the zone is not ready now\. Its section says why/,
   ],
-  ["a later state of that record", { ds: [ds("add_now"), ds("moon")] }, {}, /^The first DS record/],
+  ["a later state of that record", { ds: [ds("add_now"), ds("moon")] }, {}, /^The DS record of the zone is not ready/],
   ["an RSA key", { key_file: undefined, keys: [key("csk", { algorithm: "rsasha256" })] }, {}, /makes no RSA key/],
   ["a key file that does not read", { key_file: undefined }, {}, /^The server cannot read the key file/],
 ]
@@ -98,7 +94,17 @@ for (const [name, parts, context, words] of WHY) {
 }
 
 test("the first DS record of the zone counts for the key that signs the records too", () => {
-  for (const [, why] of offered(zone({ ...TWO, ds: [ds("wait")] }))) assert.match(String(why), /^The first DS record/)
+  for (const [, why] of offered(zone({ ...TWO, ds: [ds("wait")] })))
+    assert.match(String(why), /^The DS record of the zone is not ready/)
+})
+
+test("a DS record that is not ready for another reason than a wait does not count as the first one", () => {
+  for (const reason of ["facts_unknown", "other_key_file", "servers", "caches"]) {
+    const row = { ...ds("wait"), wait: { reason } } as ZoneSigning["ds"][number]
+    const [[, why] = []] = offered(zone({ ds: [row] }))
+    assert.match(String(why), /is not ready now/, reason)
+    assert.doesNotMatch(String(why), /first DS record|waits/, reason)
+  }
 })
 
 test("the form says what comes, and what must not come yet", () => {

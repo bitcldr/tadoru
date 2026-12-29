@@ -63,7 +63,7 @@ const own = (name: string, values?: Record<string, string>) => words(`zones.sign
 
 type Account = { role?: Role; rights?: Rights }
 const ADMIN: Account = { role: "admin" }
-type Setup = { zone?: object; reads?: readonly object[]; account?: Account }
+type Setup = { zone?: object; reads?: readonly (object | (() => Response))[]; account?: Account }
 // Each send takes the next answer, and each read of the signing the next one. The last one stays.
 function open(answers: readonly (() => Response | Promise<Response>)[], setup: Setup = {}) {
   const { zone = {}, reads = [SIGNED], account = ADMIN } = setup
@@ -73,7 +73,10 @@ function open(answers: readonly (() => Response | Promise<Response>)[], setup: S
     if (path === "/api/openapi.json") return documentAnswer("loaded")
     if (path === "/api/zones/home") return json({ ...ZONE, ...zone }, 200, { etag: '"7.zone"' })
     if (path === "/api/zones/home/records") return json({ records: [], version: "v1", zone: "home" })
-    if (path === PATH && request.method === "GET") return json(reads[Math.min(read++, reads.length - 1)])
+    if (path === PATH && request.method === "GET") {
+      const answer = reads[Math.min(read++, reads.length - 1)]
+      return answer instanceof Function ? (answer as () => Response)() : json(answer)
+    }
     if (path === START && request.method === "POST") return answers[Math.min(sent++, answers.length - 1)]?.()
     return undefined
   })
@@ -281,4 +284,123 @@ test("a read that shows a change while the form is open leaves nothing to send",
   assert.equal(await says(own("runsNow")), 1)
   assert.equal(drawer().queryAllByRole("button", { name: own("send") }).length, 0)
   assert.equal(page.bodies().length, 1)
+})
+
+const CLOSE = words("feedback.cancel")
+const unsureLine = own("unsureClosed", { name: "home.example" })
+async function shut(user: UserEvent) {
+  await user.click(drawer().getByRole("button", { name: CLOSE }))
+  await waitFor(() => assert.equal(drawers(), 0))
+}
+
+test("a start with an unknown end outlives the form, and an open sends the same request again", async () => {
+  const user = userEvent.setup()
+  // The other key file is of a change that this start began and that ended since.
+  const page = open([refuses(500, "outcome-unread"), () => json(STARTED)], {
+    reads: [SIGNED, { ...SIGNED, key_file: OTHER_FILE }],
+  })
+  await openForm(user)
+  await user.click(send())
+  assert.equal(await says(own("unread")), 1)
+  await waitFor(() => assert.equal(page.gets(), 2))
+  await settled()
+  await shut(user)
+  assert.equal(screen.getAllByText(unsureLine).length, 1)
+  // The server can still be at work, so the close reads again.
+  await waitFor(() => assert.equal(page.gets(), 3))
+  await openForm(user)
+  assert.equal(await says(own("unread")), 1)
+  await settled()
+  await user.click(send())
+  await waitFor(() => assert.equal(drawers(), 0))
+  assert.deepEqual(page.bodies()[1], page.bodies()[0])
+  assert.equal(page.keys()[1], page.keys()[0])
+  assert.equal(screen.queryAllByText(unsureLine).length, 0)
+})
+
+test("a start with an unknown end goes when a read shows the change", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(409, "not-settled")], { reads: [SIGNED, SIGNED, RUNS] })
+  await openForm(user)
+  await user.click(send())
+  assert.equal(await says(own("unknown")), 1)
+  await waitFor(() => assert.equal(page.gets(), 2))
+  await settled()
+  await shut(user)
+  await screen.findByRole("heading", { name: words("zones.signing.steps.title") })
+  assert.equal(screen.queryAllByText(unsureLine).length, 0)
+  assert.equal(offered(CSK), 0)
+})
+
+test("with an unknown end, only the key of that start has a button, whatever the zone says", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(500, "storage"), () => json(STARTED)], {
+    reads: [TWO, { ...TWO, state: "held", key_file: undefined }],
+  })
+  await openForm(user, KSK)
+  await user.click(send())
+  assert.equal(await says(own("unknown")), 1)
+  await waitFor(() => assert.equal(page.gets(), 2))
+  await settled()
+  await shut(user)
+  assert.deepEqual([offered(KSK), offered(ZSK)], [1, 0])
+  await openForm(user, KSK)
+  await settled()
+  await user.click(send())
+  await waitFor(() => assert.equal(page.bodies().length, 2))
+  assert.equal(page.keys()[1], page.keys()[0])
+})
+
+test("a zone that is not signed any more turns the button of the open form off and says so", async () => {
+  const user = userEvent.setup()
+  for (const state of ["held", "stopped", "waits"]) {
+    const page = open([refuses(409, "signing-refused")], { reads: [SIGNED, { ...SIGNED, state }] })
+    await openForm(user)
+    await user.click(send())
+    assert.equal(await says(own("notNow")), 1, state)
+    assert.equal(send().disabled, true, state)
+    page.unmount()
+  }
+})
+
+test("after a lost end, a read that fails turns the button off until a read works", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(409, "signing-unknown"), () => json(STARTED)], {
+    reads: [SIGNED, refuses(500, "signing-unread"), { ...SIGNED, key_file: OTHER_FILE }],
+  })
+  await openForm(user)
+  await user.click(send())
+  assert.equal(await says(own("lost")), 1)
+  await user.click(await drawer().findByRole("button", { name: words("zones.readAgain") }))
+  await settled()
+  assert.equal(drawer().queryAllByRole("button", { name: words("zones.readAgain") }).length, 0)
+  assert.equal(page.bodies().length, 1)
+})
+
+test("after a lost end and a failed read, a click sends nothing", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(409, "signing-unknown")], { reads: [SIGNED, refuses(500, "signing-unread")] })
+  await openForm(user)
+  await user.click(send())
+  assert.equal(await says(own("lost")), 1)
+  await waitFor(() => assert.equal(page.gets(), 2))
+  await drawer().findByRole("button", { name: words("zones.readAgain") })
+  assert.equal(send().disabled, true)
+  await user.click(send())
+  assert.equal(page.bodies().length, 1)
+})
+
+test("a move away asks first while nobody knows what became of a start", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(500, "storage")])
+  await openForm(user)
+  await user.click(send())
+  assert.equal(await says(own("unknown")), 1)
+  await settled()
+  await shut(user)
+  const from = page.router.state.location.pathname
+  void page.router.navigate({ to: "/audit/" as never })
+  const question = await screen.findByRole("alertdialog")
+  assert.equal(within(question).getAllByText(own("leaveText")).length, 1)
+  assert.equal(page.router.state.location.pathname, from)
 })

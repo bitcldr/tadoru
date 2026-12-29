@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { useUnsaved } from "@/contexts/unsaved"
 import { PanelWord } from "@/features/zones/panel-parts"
 import type { SigningRead } from "@/features/zones/reads"
+import { type HeldStart, START_WORDS } from "@/features/zones/signing/change-key"
 import { ChangeKey } from "@/features/zones/signing/change-key-drawer"
 import { canDecide, DECIDE_WORDS, type HeldDecision } from "@/features/zones/signing/decide"
 import { DecideDrawer } from "@/features/zones/signing/decide-drawer"
@@ -87,7 +88,10 @@ export function SigningTab({
   const [decision, setDecision] = useState<{ open: boolean; intro: readonly SigningLine[] }>(CLOSED)
   const [next, setNext] = useState<readonly SigningLine[] | null>(null)
   const [unsure, setUnsure] = useState<HeldDecision | null>(null)
+  // The last start of "Change the key", while nobody knows what became of it.
+  const [start, setStart] = useState<HeldStart | null>(null)
   useUnsaved(held === null && unsure === null ? 0 : 1, unsure === null ? UNKNOWN_WORDS : DECIDE_WORDS)
+  useUnsaved(start === null ? 0 : 1, START_WORDS)
   if (read === null) {
     return problem !== null && !busy ? (
       <Failure problem={problem} onRetry={onRetry} busy={busy} />
@@ -110,6 +114,8 @@ export function SigningTab({
   if (held !== null && !signs && (signing.state === "signed" || signing.state === "held")) {
     setHeld(null)
   }
+  // The steps of the change say what became of the start.
+  if (start !== null && signing.rollover !== undefined) setStart(null)
   const action =
     changes && isStoppable(signing) ? (
       <Button
@@ -185,7 +191,7 @@ export function SigningTab({
       {records.map((record) => (
         <DsRecord key={record.id} record={record} one={signing.ds.length === 1} />
       ))}
-      {keys.length === 0 ? null : (
+      {keys.length === 0 && start === null ? null : (
         <KeysTable rows={keys}>
           <ChangeKey
             signing={signing}
@@ -193,6 +199,10 @@ export function SigningTab({
             zone={zone}
             name={name}
             reading={busy}
+            problem={problem}
+            onRead={onRetry}
+            held={start}
+            onHold={setStart}
           />
         </KeysTable>
       )}

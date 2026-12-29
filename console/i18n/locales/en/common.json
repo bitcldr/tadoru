@@ -4760,7 +4760,10 @@
           "csk": "Only an administrator changes this key.",
           "ksk": "Only an administrator changes the key that signs the keys."
         },
-        "firstDs": "The first DS record of the zone still waits. A change of the key can start after that.",
+        "dsNotReady": "The DS record of the zone is not ready now. Its section says why. A change of the key can start after that.",
+        "notNow": "This key cannot change now. Look at the state of the zone.",
+        "unsureClosed": "It is not known yet if the key of {{name}} changes. Open the form again to send the same request.",
+        "leaveText": "It is not known yet if a key of a zone changes. If you leave, the console can no longer send the same request again. The page of the zone then says what stands.",
         "rsa": "The zone has an RSA key, and this server makes no RSA key. So the change cannot start here.",
         "noFile": "The server cannot read the key file. Read its log.",
         "makes": "The server makes a new key beside the old one.",

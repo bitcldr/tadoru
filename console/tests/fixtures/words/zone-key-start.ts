@@ -9,8 +9,17 @@ export const ZONE_KEY_START_WORDS: readonly (readonly [string, string])[] = [
   ["zones.signing.changeKey.admin.csk", "Only an administrator changes this key."],
   ["zones.signing.changeKey.admin.ksk", "Only an administrator changes the key that signs the keys."],
   [
-    "zones.signing.changeKey.firstDs",
-    "The first DS record of the zone still waits. A change of the key can start after that.",
+    "zones.signing.changeKey.dsNotReady",
+    "The DS record of the zone is not ready now. Its section says why. A change of the key can start after that.",
+  ],
+  ["zones.signing.changeKey.notNow", "This key cannot change now. Look at the state of the zone."],
+  [
+    "zones.signing.changeKey.unsureClosed",
+    "It is not known yet if the key of {{name}} changes. Open the form again to send the same request.",
+  ],
+  [
+    "zones.signing.changeKey.leaveText",
+    "It is not known yet if a key of a zone changes. If you leave, the console can no longer send the same request again. The page of the zone then says what stands.",
   ],
   [
     "zones.signing.changeKey.rsa",
