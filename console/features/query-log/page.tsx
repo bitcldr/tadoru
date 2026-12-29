@@ -52,7 +52,7 @@ import {
 export function QueryLog() {
   const { t } = useTranslation()
   return (
-    <Page>
+    <Page fit>
       <PageHeader title={t("nav.queries")} about={t("queries.intro")} actions={<ClearLog />} />
       <FilteredLog />
     </Page>
@@ -333,7 +333,7 @@ function LogPanel({ filters, pollPlace, onSort, sizing, heads, nameError }: LogP
         role="region"
         tabIndex={-1}
         aria-label={t("nav.queries")}
-        className="focus-visible:outline-ring flex flex-col gap-6 rounded-lg outline-none focus-visible:outline-2"
+        className="fit:min-h-0 focus-visible:outline-ring flex flex-col gap-6 rounded-lg outline-none focus-visible:outline-2"
       >
         {body}
       </div>

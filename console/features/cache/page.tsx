@@ -70,7 +70,7 @@ export function CacheBrowser() {
   }
 
   return (
-    <Page className="@container">
+    <Page fit className="@container">
       <PageHeader
         title={t("cache.title")}
         about={t("cache.intro")}
@@ -85,7 +85,7 @@ export function CacheBrowser() {
         }
       />
       {root.data && !reading ? <StaleProblem problem={root.error} /> : null}
-      <div className="grid rounded-lg border @4xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <div className="fit:min-h-0 fit:flex-1 fit:grid-rows-[minmax(0,1fr)] grid rounded-lg border @4xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <NamesPane
           ref={names}
           list={list}

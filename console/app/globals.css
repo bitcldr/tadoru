@@ -19,6 +19,8 @@
 @source "../lib";
 
 @custom-variant dark (&:is(.dark *));
+/* A window with room for a page that fits it (`Page fit`): the page does not scroll, and its list does. */
+@custom-variant fit (@media (min-width: 48rem) and (min-height: 44rem));
 
 /*
  * The colors are the neutral theme of shadcn. Pine, ochre and crimson each mean one state, and

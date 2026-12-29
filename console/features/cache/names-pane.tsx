@@ -99,7 +99,7 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
       ref={ref}
       tabIndex={-1}
       aria-label={t("cache.names")}
-      className={cn("min-w-0 flex-col outline-none @4xl:border-r", className)}
+      className={cn("fit:min-h-0 min-w-0 flex-col outline-none @4xl:border-r", className)}
     >
       <form role="search" onSubmit={openExact} className="flex flex-col gap-3 border-b p-3">
         <SearchField
@@ -163,8 +163,9 @@ export function NamesPane({ ref, list, open, root, className }: PaneProps) {
           {root.data ? <NameCount count={root.data.totals.answers.names} /> : null}
         </button>
       </div>
-      {/* In a wide page the list scrolls in its own box, which is as high as the open name beside it. */}
-      <div className="p-1.5 @4xl:h-0 @4xl:min-h-[36rem] @4xl:grow @4xl:overflow-y-auto">
+      {/* The list scrolls in its own box, which is as high as the open name beside it. Only a narrow page in a
+          window with no room shows it whole. */}
+      <div className="fit:h-0 fit:grow fit:overflow-y-auto fit:@4xl:min-h-0 relative p-1.5 @4xl:h-0 @4xl:min-h-[36rem] @4xl:grow @4xl:overflow-y-auto">
         {flat ? (
           find === null ? null : (
             <Found query={found} list={list} open={name} onAll={showAll} />

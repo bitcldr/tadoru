@@ -147,7 +147,9 @@ Each row is one query, and the newest query is at the top. The columns are:
 - "Time taken": how long the server took to answer. An answer that took less than 0.05 ms shows
   "<0.1 ms".
 
-The rows scroll in their own box, and the column names stay at the top of the box.
+The rows scroll in their own box, and the column names stay at the top of the box. In a window with enough
+room, the page itself does not scroll, so the filters and the pager stay in view. On a phone and in a low
+window, the page scrolls too.
 
 A privacy setting of the server can stop it from keeping the name or the address of a query. The
 row then says "Hidden by privacy settings" in that column.

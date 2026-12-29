@@ -45,7 +45,10 @@ export function OpenPane({ ref, list, open, flushes, className }: PaneProps) {
       ref={ref}
       tabIndex={-1}
       aria-label={t("cache.openName")}
-      className={cn("min-w-0 flex-col gap-6 p-4 outline-none @4xl:p-5", className)}
+      className={cn(
+        "fit:min-h-0 fit:overflow-y-auto fit:*:shrink-0 relative min-w-0 flex-col gap-6 p-4 outline-none @4xl:p-5",
+        className,
+      )}
     >
       {open === ROOT ? null : (
         <NavLink

@@ -117,7 +117,7 @@ export function LineTable({
         phone="stack"
         columns={columnClass(range)}
         opens={() => true}
-        box="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]"
+        box="fit:max-h-none relative max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]"
         boxRef={box}
         tableClass="table-fixed"
         headClass="bg-background sticky top-0 z-10"

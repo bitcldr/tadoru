@@ -68,10 +68,11 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
     <UnsavedProvider>
       <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
         <ShellSidebar session={state.session} />
-        {/* The primitive gives the panel a left margin when the sidebar
+        {/* A page that fits the window (Page) makes the panel as high as the window, less its margin.
+            The primitive gives the panel a left margin when the sidebar
             hides fully. The rail of icons keeps its own room, so the margin
             goes, and the icons have 1rem on each side. */}
-        <SidebarInset className="min-w-0 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:peer-data-[collapsible=icon]:ml-0">
+        <SidebarInset className="fit:has-data-[page=fit]:h-[calc(100svh-1rem)] min-w-0 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:peer-data-[collapsible=icon]:ml-0">
           <ContractLine className="md:rounded-t-xl" />
           <BlockingProvider>
             <CrumbProvider>
@@ -80,7 +81,11 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
                   mounts only here, with a session. */}
               <ReleaseToast />
               <WrongCodes count={state.session.wrongCodesBefore} onClosed={() => pageRef.current?.focus()} />
-              <div ref={pageRef} tabIndex={-1} className="flex-1 outline-none">
+              <div
+                ref={pageRef}
+                tabIndex={-1}
+                className="fit:has-data-[page=fit]:flex fit:has-data-[page=fit]:min-h-0 flex-1 flex-col outline-none"
+              >
                 <PageGuard session={state.session}>{children}</PageGuard>
               </div>
             </CrumbProvider>

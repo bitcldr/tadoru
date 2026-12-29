@@ -93,7 +93,7 @@ export function RollBack({ revision, open, onOpenChange, listed, onConfirm, onRe
           aria-labelledby={headingId}
           aria-busy={preview.kind === "reading"}
           tabIndex={0}
-          className="-mx-4 flex min-h-0 flex-col gap-3 overflow-y-auto border-t px-4 py-3 text-sm"
+          className="relative -mx-4 flex min-h-0 flex-col gap-3 overflow-y-auto border-t px-4 py-3 text-sm"
         >
           <Body
             headingId={headingId}

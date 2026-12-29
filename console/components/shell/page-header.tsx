@@ -3,8 +3,18 @@ import type { ReactNode, Ref } from "react"
 import { cn } from "@/lib/utils"
 
 // The frame of every page of the dashboard: its margins, and the space between its parts.
-export function Page({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn("flex flex-col gap-6 px-4 py-8 md:px-8", className)}>{children}</div>
+// A page with one long list can fit the window (`fit`): the frame is then as high as the window, and the
+// list takes the room that is left and scrolls in its own box, so the page has one scroll bar. A phone
+// and a low window have no room for that, and there the page scrolls too.
+export function Page({ className, fit, children }: { className?: string; fit?: boolean; children: ReactNode }) {
+  return (
+    <div
+      data-page={fit ? "fit" : undefined}
+      className={cn("flex flex-col gap-6 px-4 py-8 md:px-8", fit && "fit:min-h-0 fit:flex-1", className)}
+    >
+      {children}
+    </div>
+  )
 }
 
 type PageHeaderProps = {

@@ -76,7 +76,7 @@ export function ServerLogPage() {
     },
   }
   return (
-    <Page>
+    <Page fit>
       <PageHeader title={t("serverLog.title")} mark={<About />} about={t("serverLog.intro")} />
       <Filters filters={filters} bar={bar} pollPlace={setPollPlace} />
       {/* New filters mount a new panel, so the read of the old filters never fills the new ones,
@@ -290,7 +290,7 @@ function LogPanel({ filters, pollPlace, sizing, onOpen, onCleared }: LogPanelPro
         role="region"
         tabIndex={-1}
         aria-label={t("serverLog.rows")}
-        className="focus-visible:outline-ring flex flex-col gap-6 rounded-lg outline-none focus-visible:outline-2"
+        className="fit:min-h-0 focus-visible:outline-ring flex flex-col gap-6 rounded-lg outline-none focus-visible:outline-2"
       >
         {body}
       </div>

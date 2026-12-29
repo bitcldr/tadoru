@@ -131,7 +131,7 @@ export function RuleRows({
       role="region"
       tabIndex={0}
       aria-label={label}
-      className="focus-visible:ring-ring max-h-[70dvh] overflow-auto rounded-lg border outline-none [overflow-anchor:none] focus-visible:ring-2"
+      className="focus-visible:ring-ring relative max-h-[70dvh] overflow-auto rounded-lg border outline-none [overflow-anchor:none] focus-visible:ring-2"
     >
       {/* A list with a style can lose its list role in some browsers. */}
       <ul role="list" className="text-sm">

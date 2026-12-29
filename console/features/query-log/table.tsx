@@ -353,7 +353,7 @@ function RowTable({ rows, state, box, phone, filters, refusals, focus, onSort, o
       phone="keep"
       size="line"
       columns={classes}
-      box="max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]"
+      box="fit:max-h-none relative max-h-[70dvh] overflow-auto rounded-lg border [overflow-anchor:none]"
       boxRef={box}
       tableClass={`table-fixed ${phone ? "" : "min-w-4xl"}`}
       headClass="bg-background sticky top-0 z-10"
