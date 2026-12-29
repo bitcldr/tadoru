@@ -344,10 +344,12 @@ export function turnedOffPhrase(name: string, sessionsEnded = 0): Phrase {
   return { key: "accounts.turnedOffSessions", values: { name, count: sessionsEnded } }
 }
 
-// The toast after an account came on again, with the count of its API tokens that work again.
-export function turnedOnPhrase(name: string, tokensAgain = 0): Phrase {
-  if (tokensAgain === 0) return { key: "accounts.turnedOn", values: { name } }
-  return { key: "accounts.turnedOnTokens", values: { name, count: tokensAgain } }
+// The toast after an account came on again, with the count of its API tokens. The server counts each one that did
+// not end in `tokensAgain`, and the ones among them that wait for a login at the provider in `resting`: all or none.
+export function turnedOnPhrase(name: string, tokensAgain = 0, resting = 0): Phrase {
+  if (tokensAgain > resting) return { key: "accounts.turnedOnTokens", values: { name, count: tokensAgain - resting } }
+  if (resting > 0) return { key: "accounts.turnedOnResting", values: { name, count: resting } }
+  return { key: "accounts.turnedOn", values: { name } }
 }
 
 // Whether the second factor of an account is on, and since when.

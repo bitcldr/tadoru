@@ -53,7 +53,11 @@ type Refusal = { type: string; title: string; detail?: string; setting?: string 
 // A server that turns grace off and on, and gives each answer of `first` before it does so.
 function playServer(
   grace: AccountRow,
-  { groups = [] as AccountGroup[], first = [] as (() => Response | Promise<Response>)[] } = {},
+  {
+    groups = [] as AccountGroup[],
+    first = [] as (() => Response | Promise<Response>)[],
+    on = { tokens_again: 1 } as { tokens_again: number; tokens_resting?: number },
+  } = {},
 ) {
   let row = grace
   return serve((request, path) => {
@@ -61,7 +65,7 @@ function playServer(
       const early = first.shift()
       if (early) return early()
       row = row.disabled_at === undefined ? { ...row, disabled_at: AT } : { ...row, disabled_at: undefined }
-      return json({ ...row, ...(row.disabled_at === undefined ? { tokens_again: 1 } : { sessions_ended: 2 }) })
+      return json({ ...row, ...(row.disabled_at === undefined ? on : { sessions_ended: 2 }) })
     }
     if (path === "/api/accounts") return json([ADA, row])
     if (path === "/api/account-groups") return json(groups)
@@ -285,6 +289,25 @@ test("Turn on of an operator asks, sends no proof, and says that its token works
   assert.deepEqual(toasts, [["saved", words("accounts.turnedOnTokens", { name: "grace", count: 1 })]])
   await focusOnTab()
 })
+
+// Breaks: either place leaves out the count of the tokens that wait, the text before the click promises that each token
+// works.
+for (const role of ["operator", "admin"] as const) {
+  test(`Turn on of an ${role} says that its tokens wait for a login at the provider`, async () => {
+    const user = userEvent.setup()
+    playServer({ ...OFF, role }, { on: { tokens_again: 2, tokens_resting: 2 } })
+    open()
+    await pick(user, "accounts.turnOn")
+    const form = role === "admin"
+    const box = await (form ? screen.findByRole("dialog", FORM) : screen.findByRole("alertdialog", title("turnOn")))
+    assert.match(box.textContent ?? "", /but a token can wait for a login of the person at the login provider\./)
+    if (form) await user.type(own(box), OWN_PASSWORD)
+    await press(user, box, "accounts.turnOn")
+    await waitFor(() =>
+      assert.deepEqual(toasts, [["saved", words("accounts.turnedOnResting", { name: "grace", count: 2 })]]),
+    )
+  })
+}
 
 const RIGHTS: [string, AccountRow, AccountGroup[]][] = [
   ["its own role", { ...OFF, role: "admin" }, []],

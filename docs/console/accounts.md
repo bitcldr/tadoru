@@ -268,6 +268,10 @@ account off.
 The tokens of the account work again at once. If the account has a password, that works again too. A
 message says how many tokens work again, such as "Turned on the account bob, and its 2 tokens work again".
 
+A person can log in at a login provider and have no password here. If the last login there is too old, the
+tokens of the account wait for the next one. The message then says so, such as "Turned on the account bob. Its
+2 tokens wait for a login of the person at the login provider".
+
 Did you turn the account off because another person knew its password or a token? Then set a new password
 before you turn it on. A new password ends every token of the account, and the account stays off until you
 turn it on.

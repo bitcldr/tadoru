@@ -217,7 +217,10 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.turnOn", "Turn on"],
   ["accounts.turnOnTitle", "Turn on the account {{name}}?"],
   ["accounts.turnOnForm", "Turn on the account {{name}}"],
-  ["accounts.turnOnDescription", "Its tokens work again at once. If it has a password, that works again too."],
+  [
+    "accounts.turnOnDescription",
+    "Its tokens work again at once, but a token can wait for a login of the person at the login provider. If it has a password, that works again too.",
+  ],
   [
     "accounts.turnOnPasswordHelp",
     "The password that you log in with, not the one of this account. The account has the rights of an administrator, so the server asks for it.",
@@ -225,6 +228,14 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.turnedOn", "Turned on the account {{name}}"],
   ["accounts.turnedOnTokens_one", "Turned on the account {{name}}, and its token works again"],
   ["accounts.turnedOnTokens", "Turned on the account {{name}}, and its {{count, number}} tokens work again"],
+  [
+    "accounts.turnedOnResting_one",
+    "Turned on the account {{name}}. Its token waits for a login of the person at the login provider",
+  ],
+  [
+    "accounts.turnedOnResting",
+    "Turned on the account {{name}}. Its {{count, number}} tokens wait for a login of the person at the login provider",
+  ],
   ["accounts.removeFactor", "Remove the second factor"],
   ["accounts.removeFactorOf", "Remove the second factor of {{name}}"],
   [

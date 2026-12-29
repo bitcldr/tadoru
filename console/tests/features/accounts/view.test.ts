@@ -586,6 +586,7 @@ test("the toast of a switch counts the sessions that ended or the tokens that wo
   }
   assert.deepEqual(turnedOffPhrase("grace", 1), { key: "accounts.turnedOffSessions", values: { ...values, count: 1 } })
   assert.deepEqual(turnedOnPhrase("grace", 2), { key: "accounts.turnedOnTokens", values: { ...values, count: 2 } })
+  assert.deepEqual(turnedOnPhrase("grace", 2, 2), { key: "accounts.turnedOnResting", values: { ...values, count: 2 } })
 })
 
 test("the shown token arms Close with its own words, not with Discard changes", () => {
