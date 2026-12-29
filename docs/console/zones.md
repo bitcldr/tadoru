@@ -14,7 +14,7 @@ read.
 
 ## The header
 
-The header says "Zones" and "The names this server answers for itself." On the right is "Read
+The header says "Zones" and what the page is for. On the right is "Read
 again". Click it to read the list again. A person with the right `modify` on `zones` also
 sees "Add zone" beside it.
 Another person sees no "Add zone".

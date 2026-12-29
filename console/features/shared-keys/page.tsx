@@ -59,12 +59,8 @@ export function SharedKeysPage() {
       <PageHeader
         title={t("sharedKeys.title")}
         titleRef={title}
-        about={
-          <>
-            <p>{t("sharedKeys.intro")}</p>
-            {admin ? null : <p className="mt-1">{t("sharedKeys.adminOnly")}</p>}
-          </>
-        }
+        about={t("sharedKeys.intro")}
+        facts={admin ? null : <p>{t("sharedKeys.adminOnly")}</p>}
         actions={
           <>
             <Button variant="outline" size="sm" disabled={reading} onClick={readAgain}>

@@ -19,7 +19,7 @@ read again by itself.
 
 ### The header
 
-The header gives the name of the page and the file that the page shows. On the right is "Read
+The header gives the name of the page, what the page is for, and the file that the page shows. On the right is "Read
 again". Click it to read the file again, for example after somebody changed it on the server.
 
 A [revision](../server/glossary.md#revision) is one saved version of all the settings files of the server. The number goes up by one
@@ -347,8 +347,8 @@ error above the tabs.
 
 ## The DNS page
 
-To open the DNS page, click "DNS" under "Settings" in the sidebar. The header says "DNS" and
-"File server.toml, shared by every node". A change on this page applies to every node.
+To open the DNS page, click "DNS" under "Settings" in the sidebar. The header says "DNS",
+what the page is for, and "File server.toml, shared by every node". A change on this page applies to every node.
 
 The page has five tabs. Each tab holds these sections:
 
@@ -978,7 +978,7 @@ change this setting."
 ## The This node page
 
 To open the This node page, click "This node" under "Settings" in the sidebar. The header says
-"This node" and "File node.toml of this node". A change on this page applies only to the node that the
+"This node", what the page is for, and "File node.toml of this node". A change on this page applies only to the node that the
 console talks to. The other nodes keep their own `node.toml`.
 
 The page has four tabs. Each tab holds these sections:
@@ -1722,7 +1722,7 @@ it. If the DNS page was open before the save, its next save meets the new revisi
 ## The Blocking page
 
 To open the Blocking page, click "Blocking" under "Settings" in the sidebar. The header says
-"Blocking" and "File blocking.toml, shared by every node". The page holds the settings of the file
+"Blocking", what the page is for, and "File blocking.toml, shared by every node". The page holds the settings of the file
 that are not lists. The blocklists page changes the lists that the server reads
 ([The Blocklists](blocklists.md)). The rules page changes your own names and patterns
 ([The Rules](rules.md)).

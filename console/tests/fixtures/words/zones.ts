@@ -4,7 +4,10 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["nav.serve", "Serve"],
   ["nav.zones", "Zones"],
   ["zones.title", "Zones"],
-  ["zones.intro", "The names this server answers for itself."],
+  [
+    "zones.intro",
+    "Add the names that this server answers for itself, such as home.arpa for the machines in your house.",
+  ],
   ["zones.readAgain", "Read again"],
   ["zones.add", "Add zone"],
   ["zones.empty", "No zones yet. A zone holds the names of your network, such as home.arpa."],

@@ -189,7 +189,8 @@ export function Rules() {
     <Page>
       <PageHeader
         title={t("rules.title")}
-        about={
+        about={t("rules.intro")}
+        facts={
           state.loaded ? (
             <p className="flex flex-wrap gap-x-3">
               {totalsOf(state).map((total) => (

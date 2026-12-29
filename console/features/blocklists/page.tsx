@@ -303,7 +303,8 @@ export function Blocklists() {
     <Page>
       <PageHeader
         title={t("blocklists.title")}
-        about={sources && sources.length > 0 ? <Totals sources={sources} /> : null}
+        about={t("blocklists.intro")}
+        facts={sources && sources.length > 0 ? <Totals sources={sources} /> : null}
         actions={
           <>
             <Button

@@ -18,7 +18,7 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["nav.tools", "Tools"],
   ["nav.searchLists", "Search lists"],
   ["search.title", "Search lists"],
-  ["search.intro", "Which rule blocks or allows a name for a device, as the server tests it now."],
+  ["search.intro", "Find out which rule blocks or allows a name for a device, as the server tests it now."],
   ["search.name", "Name"],
   ["search.nameHelp", "A name such as ads.example.com."],
   ["search.nameMissing", "Type a name."],

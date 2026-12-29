@@ -84,7 +84,7 @@ for (const viewer of [false, true]) {
     )
     // The header gives the copy that the server holds, and the panel the copy of the resolver.
     assert.equal(
-      screen.getByRole("heading", { level: 1 }).nextElementSibling?.textContent,
+      screen.getByText(words("zones.zoneIntro")).nextElementSibling?.textContent,
       "Local root. Copy withdrawn. Serial 2026121802. 22541 records.",
     )
     const serial = row("zones.localRoot.serial")

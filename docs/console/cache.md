@@ -4,8 +4,9 @@ The cache page shows which names the server keeps in its DNS cache, and what it 
 Did you change a record at its source? Then use this page to find the old answer that the server
 still gives, and to remove it. To open the page, click "Cache" in the sidebar.
 
-The title has a line under it that says how many names the cache holds and how much memory they
-use, such as "2,424 names, 4 MB in memory". Under the title, the page has two parts:
+Under the title, a text says what the page is for. The line below it says how many names the cache
+holds and how much memory they use, such as "2,424 names, 4 MB in memory". Under the header, the page
+has two parts:
 
 - On the left, the list of the cached names, with a search field and two filters.
 - On the right, the open name: its answers, the names below it, and the buttons that flush it. While

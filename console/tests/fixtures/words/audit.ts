@@ -106,7 +106,7 @@ export const REVISION_WORDS: readonly (readonly [string, string])[] = [
 // The words of the tab "Everything", and of the page around both tabs.
 export const AUDIT_WORDS: readonly (readonly [string, string])[] = [
   ["audit.title", "Audit"],
-  ["audit.intro", "Who did what, when, and how it ended. The newest is first."],
+  ["audit.intro", "See who did what, when, and how it ended, and go back to an older version of the settings."],
   ["audit.about", "About Audit"],
   [
     "audit.help",

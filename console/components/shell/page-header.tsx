@@ -15,17 +15,18 @@ type PageHeaderProps = {
   titleRef?: Ref<HTMLHeadingElement>
   // What stands beside the title, such as the state of the server.
   mark?: ReactNode
-  // The gray line under the title: what the page shows, or how much it holds.
-  about: ReactNode
+  // What the page is for, in one or two sentences. It is a fixed text, so it stands there while the page
+  // still loads. Only a page that the account cannot open has none.
+  about: string | null
+  // A short line under it with what the page holds now, such as its counts or the file it changes.
+  facts?: ReactNode
   // The actions of the whole page. The secondary ones come first, and the main one comes last.
   actions?: ReactNode
 }
 
-// The header of every page: the title, a gray line under it, and the actions at the right. On a narrow
-// screen, the actions go under the line.
-export function PageHeader({ title, mono = false, titleRef, mark, about, actions }: PageHeaderProps) {
-  // A text is one paragraph. Any other line brings its own.
-  const Line = typeof about === "string" ? "p" : "div"
+// The header of every page: the title, what the page is for, a line of facts where the page has some, and
+// the actions at the right. On a narrow screen, the actions go under the texts.
+export function PageHeader({ title, mono = false, titleRef, mark, about, facts, actions }: PageHeaderProps) {
   const heading = (
     <h1
       ref={titleRef}
@@ -38,7 +39,8 @@ export function PageHeader({ title, mono = false, titleRef, mark, about, actions
   )
   return (
     <header className="flex flex-wrap items-start justify-between gap-3">
-      <div className="flex min-w-0 flex-col gap-1">
+      {/* The texts wrap before the actions do, so the actions keep their place at the right on a wide screen. */}
+      <div className="flex min-w-0 flex-1 basis-72 flex-col gap-1">
         {mark === undefined ? (
           heading
         ) : (
@@ -47,7 +49,8 @@ export function PageHeader({ title, mono = false, titleRef, mark, about, actions
             {mark}
           </div>
         )}
-        {about ? <Line className="text-muted-foreground max-w-prose text-sm tabular-nums">{about}</Line> : null}
+        {about ? <p className="text-muted-foreground max-w-prose text-sm">{about}</p> : null}
+        {facts ? <div className="max-w-prose text-sm tabular-nums">{facts}</div> : null}
       </div>
       {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
     </header>

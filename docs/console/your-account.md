@@ -7,7 +7,7 @@ the bottom of the sidebar, or its first letter when the sidebar is folded, then 
 
 ## The header
 
-The header says "Your account". Under it are your user name and your role, such as "dana, Administrator".
+The header says "Your account" and what the page is for. Under it are your user name and your role, such as "dana, Administrator".
 If your account has no right, a line says "An administrator can give you rights.". You then see no other
 page.
 

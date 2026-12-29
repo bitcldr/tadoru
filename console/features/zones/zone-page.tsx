@@ -486,7 +486,8 @@ function ZoneBody({ id }: { id: string }) {
       <PageHeader
         title={header.name}
         mono
-        about={
+        about={t("zones.zoneIntro")}
+        facts={
           <>
             {header.line}
             {header.records ? ` ${header.records}` : ""}

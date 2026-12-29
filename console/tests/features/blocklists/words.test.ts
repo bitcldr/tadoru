@@ -28,6 +28,10 @@ import { english } from "../../helpers.ts"
 // of a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["blocklists.title", "Blocklists"],
+  [
+    "blocklists.intro",
+    "Add the lists of names that this server blocks or allows, such as lists of ads and trackers, and see whether each one works.",
+  ],
   ["blocklists.totalLists", "{{count, number}} lists"],
   ["blocklists.totalRules", "{{count, number}} rules"],
   ["blocklists.totalSize", "{{size}} in memory"],

@@ -73,7 +73,8 @@ export function CacheBrowser() {
     <Page className="@container">
       <PageHeader
         title={t("cache.title")}
-        about={<Size view={whole} failed={root.isError} />}
+        about={t("cache.intro")}
+        facts={<Size view={whole} failed={root.isError} />}
         actions={
           <>
             <Button variant="outline" size="sm" disabled={reading} onClick={() => void readAgain()}>

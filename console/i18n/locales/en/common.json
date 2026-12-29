@@ -412,14 +412,17 @@
     "theirValue": "Value of revision {{revision}}",
     "dns": {
       "title": "DNS",
+      "intro": "Set how this server finds an answer: which servers it asks, how it checks and keeps the answer, and what it logs.",
       "file": "server.toml, shared by every node"
     },
     "blocking": {
       "title": "Blocking",
+      "intro": "Turn blocking on or off, and set what a device gets for a blocked name and how the server reads its lists.",
       "file": "blocking.toml, shared by every node"
     },
     "node": {
       "title": "This node",
+      "intro": "Set up this one server: the addresses it listens on, who can ask it, its certificates and its logs.",
       "file": "node.toml of this node"
     },
     "table": {
@@ -1710,7 +1713,7 @@
     "account": "Your account"
   },
   "accounts": {
-    "intro": "Who can log in, where they are logged in, and the tokens of programs.",
+    "intro": "Decide who can log in and what each person can do, and see their sessions and the tokens of programs.",
     "title": "Accounts",
     "tabs": "Parts of the accounts",
     "adminOnly": "Only an administrator can see this page",
@@ -2075,6 +2078,7 @@
   },
   "yourAccount": {
     "title": "Your account",
+    "intro": "Change your password, turn on a second factor, make tokens for your scripts, and see where you are logged in.",
     "who": "{{name}}, {{role}}",
     "password": "Password",
     "current": "Current password",
@@ -2103,7 +2107,7 @@
   },
   "audit": {
     "title": "Audit",
-    "intro": "Who did what, when, and how it ended. The newest is first.",
+    "intro": "See who did what, when, and how it ended, and go back to an older version of the settings.",
     "about": "About Audit",
     "help": "The list holds each change of the settings, of a zone and of an account, each login, and each action such as a flush of the cache. A failed login, a refused request and a read have no row, but many failed logins at one account in an hour have one. Logins, changes of accounts, and the address of a person show to an administrator only.",
     "tabs": "Parts of the audit",
@@ -2494,7 +2498,7 @@
     "place": "{{first, number}}–{{last, number}} of {{total, number}}"
   },
   "overview": {
-    "intro": "What this server answered and blocked, and whether it runs well.",
+    "intro": "See whether this server runs well, and how much it answered and blocked.",
     "nextSteps": {
       "title": "No device asked this server in this time range",
       "point": "Set the address of this machine as the DNS server on your router. Then each device of your network asks this server.",
@@ -3179,7 +3183,7 @@
     }
   },
   "queries": {
-    "intro": "The questions that this server answered, newest first.",
+    "intro": "See which names your devices asked for and what answer each one got, newest first.",
     "range": {
       "label": "Time range",
       "1h": "Last hour",
@@ -3499,7 +3503,7 @@
   },
   "serverLog": {
     "title": "Server log",
-    "intro": "The recent lines of the log of this server, newest first, from its last start.",
+    "intro": "Find out what the server did, or why it refused something. The page shows the recent lines of its log, newest first, from its last start.",
     "range": {
       "label": "Time range",
       "15m": "Last 15 minutes",
@@ -3591,6 +3595,7 @@
   },
   "cache": {
     "title": "Cache",
+    "intro": "See the answers that this server keeps so that it can reply faster, and remove one that is out of date.",
     "nameInvalid": "This is not a valid domain name. Type another one.",
     "whole": "Whole cache",
     "crumbs": "The names above this name",
@@ -3746,6 +3751,7 @@
   },
   "blocklists": {
     "title": "Blocklists",
+    "intro": "Add the lists of names that this server blocks or allows, such as lists of ads and trackers, and see whether each one works.",
     "totalLists": "{{count, number}} lists",
     "totalLists_one": "{{count, number}} list",
     "totalRules": "{{count, number}} rules",
@@ -4074,7 +4080,7 @@
   },
   "devices": {
     "title": "Devices",
-    "intro": "The devices that the server names, and the policy of each group.",
+    "intro": "Give the devices of your network a name, and put them in groups that decide what is blocked for each one.",
     "readAgain": "Read again",
     "addDevice": "Add a device",
     "addGroup": "Add a group",
@@ -4280,7 +4286,8 @@
       "failedStart": "The console did not send the import. Read the page again, then try again."
     },
     "title": "Zones",
-    "intro": "The names this server answers for itself.",
+    "intro": "Add the names that this server answers for itself, such as home.arpa for the machines in your house.",
+    "zoneIntro": "Look after this one zone: see its state, what it holds and how it is set up.",
     "readAgain": "Read again",
     "add": "Add zone",
     "empty": "No zones yet. A zone holds the names of your network, such as home.arpa.",
@@ -5885,7 +5892,7 @@
   },
   "sharedKeys": {
     "title": "Shared keys",
-    "intro": "A shared key signs the zone transfers, NOTIFY messages and updates between this server and a peer, with TSIG. Both servers hold the same secret.",
+    "intro": "Manage the keys that this server shares with other DNS servers. A key signs zone transfers, NOTIFY messages and updates with TSIG, and both servers hold the same secret.",
     "adminOnly": "Only an administrator can add or remove a key.",
     "readAgain": "Read again",
     "new": "New key",
@@ -6066,6 +6073,7 @@
     "open": "Edit {{entry}}",
     "clearSearch": "Clear the search",
     "title": "Rules",
+    "intro": "Block or allow a name yourself, whatever the blocklists say. A pattern does this for every name of the same shape.",
     "totalBlock": "{{count, number}} blocked names",
     "totalBlock_one": "{{count, number}} blocked name",
     "totalAllow": "{{count, number}} allowed names",
@@ -6205,7 +6213,7 @@
   },
   "search": {
     "title": "Search lists",
-    "intro": "Which rule blocks or allows a name for a device, as the server tests it now.",
+    "intro": "Find out which rule blocks or allows a name for a device, as the server tests it now.",
     "name": "Name",
     "nameHelp": "A name such as ads.example.com.",
     "nameMissing": "Type a name.",

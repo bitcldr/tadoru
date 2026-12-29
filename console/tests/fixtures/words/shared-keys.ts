@@ -5,7 +5,7 @@ export const SHARED_KEYS_WORDS: readonly (readonly [string, string])[] = [
   ["sharedKeys.title", "Shared keys"],
   [
     "sharedKeys.intro",
-    "A shared key signs the zone transfers, NOTIFY messages and updates between this server and a peer, with TSIG. Both servers hold the same secret.",
+    "Manage the keys that this server shares with other DNS servers. A key signs zone transfers, NOTIFY messages and updates with TSIG, and both servers hold the same secret.",
   ],
   ["sharedKeys.adminOnly", "Only an administrator can add or remove a key."],
   ["sharedKeys.readAgain", "Read again"],

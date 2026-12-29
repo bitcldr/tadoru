@@ -8,7 +8,7 @@ transfer a zone, send a NOTIFY or send an update that this server trusts. To ope
 An operator and an administrator see the page, and so does each account with the right `modify` on
 `node`, because the name of a key says who can change a zone. Another person can open the address. The
 page then says "This account cannot open this page", and reads nothing. A person who is not an
-administrator gets the line "Only an administrator can add or remove a key." under the intro.
+administrator gets the line "Only an administrator can add or remove a key." under the text that says what the page is for.
 
 The page reads the list at its open. Click "Read again" to read it once more. The page does not read
 the list by itself, because the keys change only by a change of a key.

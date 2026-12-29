@@ -16,8 +16,7 @@ change goes to `clients.toml` on the server when you save it.
 
 ## The header
 
-Under the title "Devices", one line says: "The devices that the server names, and the policy of
-each group." On the right is "Read again". Click it to read the devices again, for example after
+Under the title "Devices", a text says what the page is for. On the right is "Read again". Click it to read the devices again, for example after
 somebody changed `clients.toml`.
 
 ## The tabs

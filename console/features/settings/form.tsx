@@ -120,7 +120,8 @@ export function SettingsForm({ file, scope }: { file: SettingsFile; scope?: read
     <Page>
       <PageHeader
         title={t(`settings.${PAGE[file]}.title`)}
-        about={
+        about={t(`settings.${PAGE[file]}.intro`)}
+        facts={
           <>
             {t("settings.fileLabel")} <span className="font-mono">{t(`settings.${PAGE[file]}.file`)}</span>
           </>

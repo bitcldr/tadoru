@@ -15,7 +15,7 @@ add, change, move and remove a list. This page calls each of them a person who c
 
 ## The header line
 
-Under the title, one line gives the totals of all lists, for example "3 lists", "224,572 rules"
+Under the title, a text says what the page is for. The line below it gives the totals of all lists, for example "3 lists", "224,572 rules"
 and "5.2 MB in memory". A rule that is in two lists counts twice. A list that serves nothing adds no rules
 and no size. If a list allows names, the line counts the two kinds of rules apart, for example
 "224,572 block rules" and "1,240 allow rules".

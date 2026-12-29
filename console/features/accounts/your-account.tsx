@@ -32,7 +32,8 @@ export function YourAccount() {
     <Page>
       <PageHeader
         title={t("yourAccount.title")}
-        about={
+        about={t("yourAccount.intro")}
+        facts={
           <>
             <p>{t("yourAccount.who", { name: user, role: t(word.key, word.values) })}</p>
             {hasNoRight(session) ? <p className="mt-1">{t("shell.askForRights")}</p> : null}

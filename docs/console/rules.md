@@ -17,7 +17,7 @@ Import and export show only on a server that has their routes.
 
 ## The header line
 
-Under the title "Rules", one line gives the counts of the three lists, for example "12 blocked
+Under the title "Rules", a text says what the page is for. The line below it gives the counts of the three lists, for example "12 blocked
 names", "3 allowed names" and "2 patterns".
 
 ## The tabs

@@ -19,7 +19,10 @@ import { english } from "../../helpers.ts"
 // a word changes this table and common.json together.
 const WORDS: readonly (readonly [string, string])[] = [
   ["devices.title", "Devices"],
-  ["devices.intro", "The devices that the server names, and the policy of each group."],
+  [
+    "devices.intro",
+    "Give the devices of your network a name, and put them in groups that decide what is blocked for each one.",
+  ],
   ["devices.readAgain", "Read again"],
   ["devices.addDevice", "Add a device"],
   ["devices.addGroup", "Add a group"],

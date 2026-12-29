@@ -384,7 +384,7 @@ test("the page of a local root reads no records and offers no download and no me
   await screen.findByRole("heading", { level: 1, name: "." })
   await screen.findByText(words("zones.localRoot.line"))
   assert.equal(
-    screen.getByRole("heading", { level: 1 }).nextElementSibling?.textContent,
+    screen.getByText(words("zones.zoneIntro")).nextElementSibling?.textContent,
     "Local root. In use. Serial 2026121801. 22541 records.",
   )
   const buttons = screen.getAllByRole("button").map((button) => button.textContent || button.getAttribute("aria-label"))
