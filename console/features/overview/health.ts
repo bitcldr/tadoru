@@ -229,7 +229,25 @@ const SIGNING_STATES = {
   expire_too_long: "degraded",
   no_room_for_rollover: "degraded",
   rollover_waits: "degraded",
+  key_change_waits: "degraded",
 } satisfies Partial<Record<ZoneState, HealthProblem["level"]>>
+
+// Why the change of a key that the parent zone names needs somebody. Each cause has its own way out, so each has
+// its own line of help. A cause of a newer server, or none, gets `other`.
+type KeyChange = NonNullable<NonNullable<Health["zones"]>[number]["key_change"]>
+const KEY_CHANGES = new Set<string>([
+  "failing",
+  "goal",
+  "parent_edit",
+  "zone_server",
+  "parent_server",
+  "waits",
+] satisfies KeyChange[])
+const signingHelp = ({ state, key_change: cause }: NonNullable<Health["zones"]>[number]): string => {
+  if (state !== "key_change_waits") return `zoneSigning.${state}`
+  return `keyChange.${cause !== undefined && KEY_CHANGES.has(cause) ? cause : "other"}`
+}
+
 const isSigning = (state: string): state is keyof typeof SIGNING_STATES => Object.hasOwn(SIGNING_STATES, state)
 
 // The causes of a stop of the serial witness, the record of the serials that each zone served. Each
@@ -339,7 +357,7 @@ export function healthProblems(
         values: { zone: zone.zone },
         zone: zone.zone,
         detail: zone.reason,
-        help: { key: `overview.health.help.zoneSigning.${zone.state}`, values: {} },
+        help: { key: `overview.health.help.${signingHelp(zone)}`, values: {} },
       })
       continue
     }

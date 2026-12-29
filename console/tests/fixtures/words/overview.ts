@@ -41,6 +41,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.health.zoneSigning.expire_too_long", "The EXPIRE of the zone {{zone}} is too long for its signatures"],
   ["overview.health.zoneSigning.no_room_for_rollover", "The server has no room to change the key of the zone {{zone}}"],
   ["overview.health.zoneSigning.rollover_waits", "The key of the zone {{zone}} waits for its change"],
+  ["overview.health.zoneSigning.key_change_waits", "The key change of the zone {{zone}} waits"],
   ["overview.health.held", "The name {{name}} gives no answer"],
   ["overview.health.signingClock.no-time-witness", "The signing of zones waits for somebody to confirm the clock"],
   ["overview.health.signingClock.other", "The clock for the signing of zones needs your attention"],
@@ -725,6 +726,34 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   [
     "overview.health.help.guessedCodes",
     "Each code came with the right password. If {{account}} did not send them, give the account a new password. That ends its sessions and its API tokens, and this line goes away.",
+  ],
+  [
+    "overview.health.help.keyChange.failing",
+    "The zone still answers, and its signatures are valid. The change of its key goes in steps, and the server cannot do the next one. Both keys stay in the zone, and the server tries again. The log of the server says why it fails.",
+  ],
+  [
+    "overview.health.help.keyChange.goal",
+    "The zone still answers, and its signatures are valid. It has two keys that the parent zone can name, as after a restore, and nobody chose which one stays. Choose whether the change goes on or is canceled. Do not change the DS records at the parent zone before that. This line can stay for an hour after the choice.",
+  ],
+  [
+    "overview.health.help.keyChange.parent_edit",
+    "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. A DS record at the parent zone tells resolvers which key to trust, and these records are not right yet. The signing of the zone says which ones to add and which ones to delete. Do each step in the order that it gives, or resolvers can refuse the zone.",
+  ],
+  [
+    "overview.health.help.keyChange.zone_server",
+    "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. Each name server of the zone has to show its newest version, and at least one did not at the last look. Make sure that each one answers and has that version. The signing of the zone says which one is missing.",
+  ],
+  [
+    "overview.health.help.keyChange.parent_server",
+    "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. This server asks each name server of the parent zone for the DS records, and at least one did not confirm the change at the last look. Make sure that this server can ask each of them. The signing of the zone says what is missing.",
+  ],
+  [
+    "overview.health.help.keyChange.waits",
+    "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. A wait of the change was not over at the last look. The wait keeps the zone valid for each resolver that still has old answers, so do not cut it short. The signing of the zone says how long each wait takes.",
+  ],
+  [
+    "overview.health.help.keyChange.other",
+    "The zone still answers, and its signatures are valid. The change of its key needs somebody. The gray words above say why.",
   ],
   [
     "overview.health.help.tokens",

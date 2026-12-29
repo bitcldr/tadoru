@@ -2645,7 +2645,8 @@
         "not_renewed": "Nothing makes new signatures for the zone {{zone}}",
         "expire_too_long": "The EXPIRE of the zone {{zone}} is too long for its signatures",
         "no_room_for_rollover": "The server has no room to change the key of the zone {{zone}}",
-        "rollover_waits": "The key of the zone {{zone}} waits for its change"
+        "rollover_waits": "The key of the zone {{zone}} waits for its change",
+        "key_change_waits": "The key change of the zone {{zone}} waits"
       },
       "zone": "The zone {{zone}} takes no update: {{reason}}",
       "zoneOther": "The zone {{zone}} needs your attention: {{reason}}",
@@ -2815,6 +2816,15 @@
           "expire_too_long": "EXPIRE is a number in the SOA record of the zone. It says how long a secondary, a server that holds a copy of the zone, answers with no contact to this server. The zone still answers here. A secondary with no contact can go on with signatures that ended, and resolvers that check signatures refuse its answers. Make EXPIRE shorter.",
           "no_room_for_rollover": "The zone still answers. A change of its key needs each signature twice for a time, and the signed zones then pass the most records that this server holds. Take records out of a zone.",
           "rollover_waits": "The zone still answers, and its signatures are valid. The key that signs its records, the zone signing key (ZSK), is due for a change that does not go on. The gray words above name the cause. If this server makes no RSA key, set zsk_days to 0 in the signing of the zone, and the zone keeps its key. If the first DS record is not ready, run tadoru zone signing show on the server, with the ID of the zone. It says what the wait needs. If a step failed, read the log of the server. If no step came for two weeks, make sure that each name server of the zone answers with the newest version of the zone. Also make sure that this server can ask the parent zone for the name servers. If it cannot ask, the configuration page of the server manual says what to do under \"Signing\". This line can stay for a day after you fix the cause."
+        },
+        "keyChange": {
+          "failing": "The zone still answers, and its signatures are valid. The change of its key goes in steps, and the server cannot do the next one. Both keys stay in the zone, and the server tries again. The log of the server says why it fails.",
+          "goal": "The zone still answers, and its signatures are valid. It has two keys that the parent zone can name, as after a restore, and nobody chose which one stays. Choose whether the change goes on or is canceled. Do not change the DS records at the parent zone before that. This line can stay for an hour after the choice.",
+          "parent_edit": "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. A DS record at the parent zone tells resolvers which key to trust, and these records are not right yet. The signing of the zone says which ones to add and which ones to delete. Do each step in the order that it gives, or resolvers can refuse the zone.",
+          "zone_server": "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. Each name server of the zone has to show its newest version, and at least one did not at the last look. Make sure that each one answers and has that version. The signing of the zone says which one is missing.",
+          "parent_server": "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. This server asks each name server of the parent zone for the DS records, and at least one did not confirm the change at the last look. Make sure that this server can ask each of them. The signing of the zone says what is missing.",
+          "waits": "The zone still answers, and its signatures are valid. The change of its key runs for more than two weeks. A wait of the change was not over at the last look. The wait keeps the zone valid for each resolver that still has old answers, so do not cut it short. The signing of the zone says how long each wait takes.",
+          "other": "The zone still answers, and its signatures are valid. The change of its key needs somebody. The gray words above say why."
         },
         "witness": {
           "bound": "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. Its serial, the number that tells other servers that the zone changed, has no room left to grow.",

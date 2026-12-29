@@ -1803,6 +1803,35 @@ test("each state of the signing of a zone has its own line, with the words of th
   }
 })
 
+test("the change of a key that waits has the help of its cause, and the words of the server under it", () => {
+  type Cause = NonNullable<NonNullable<Health["zones"]>[number]["key_change"]>
+  const problemOf = (key_change?: Cause) => {
+    const zones: Health["zones"] = [{ zone: "home", state: "key_change_waits", reason: "a reason", key_change }]
+    const [problem, ...others] = healthProblems({ ...BASE, zones }, NOW, null)
+    assert.equal(others.length, 0)
+    return problem
+  }
+  const { enum: causes } = readFixture().components?.schemas?.KeyChangeCode as { enum: Cause[] }
+  assert.deepEqual(
+    new Set(causes),
+    new Set(["failing", "goal", "parent_edit", "zone_server", "parent_server", "waits"]),
+  )
+  for (const cause of causes) {
+    assert.deepEqual(problemOf(cause), {
+      key: "overview.health.zoneSigning.key_change_waits",
+      level: "degraded",
+      values: { zone: "home" },
+      zone: "home",
+      detail: "a reason",
+      help: { key: `overview.health.help.keyChange.${cause}`, values: {} },
+    })
+    assert.equal(typeof english(`overview.health.help.keyChange.${cause}`), "string", cause)
+  }
+  for (const cause of [undefined, laterWord<Cause>("holiday")]) {
+    assert.equal(problemOf(cause)?.help?.key, "overview.health.help.keyChange.other", cause)
+  }
+})
+
 test("a state of a zone that the console does not know says only that the zone needs a look", () => {
   type ZoneState = NonNullable<Health["zones"]>[number]["state"]
   const state = laterWord<ZoneState>("rollover_paused")

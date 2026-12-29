@@ -209,12 +209,19 @@ test("each problem that the helpers give has its line of help", () => {
           "expire_too_long",
           "no_room_for_rollover",
           "rollover_waits",
+          "key_change_waits",
           laterWord("paused"),
         ] as const
       ).map((state) => ({
         zone: "example.com.",
         state,
         reason: "no key",
+      })),
+      ...(["failing", "goal", "parent_edit", "zone_server", "parent_server", "waits"] as const).map((key_change) => ({
+        zone: "example.com.",
+        state: "key_change_waits",
+        reason: "no key",
+        key_change,
       })),
       ...(["bound", "fenced", "history_lost", "waits", "freeze_uncertain", "behind"] as const).map((witness_stop) => ({
         zone: "example.com.",
@@ -283,6 +290,9 @@ test("each problem that the helpers give has its line of help", () => {
     "zoneSigning.expire_too_long",
     "zoneSigning.no_room_for_rollover",
     "zoneSigning.rollover_waits",
+    ...["failing", "goal", "parent_edit", "zone_server", "parent_server", "waits", "other"].map(
+      (why) => `keyChange.${why}`,
+    ),
     ...["off", "on", "stub", "localRoot", "decide", "retries", "log", "unread"].map((step) => `held.${step}`),
     "signingClock.no-time-witness",
     "signingClock.other",
