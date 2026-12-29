@@ -2933,8 +2933,11 @@ fn two_prefetches_at_4_of_a_half_of_5_in_flight_pass_once() {
 fn a_shard_held_past_its_check_fails_the_test_within_its_bound() {
     let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
     let released = Mutex::new(released);
+    // The bound of a body is any time, and a short one shows the same. The wait for the prefetch ends
+    // well before it, so the body is in the drop of its permits when the bound comes.
+    let (bound, step) = (Duration::from_secs(2), Duration::from_millis(500));
     let start = Instant::now();
-    let seen = within_for(BODY, move || {
+    let seen = within_for(bound, move || {
         let table = Arc::new(RateTable::default());
         let t0 = Instant::now();
         let limits = resolving(100, 10);
@@ -2951,7 +2954,9 @@ fn a_shard_held_past_its_check_fails_the_test_within_its_bound() {
         let first = {
             let table = Arc::clone(&table);
             let limits = limits.clone();
-            within(move || table.start_prefetch(client, &limits, t0).is_some())
+            within_for(step, move || {
+                table.start_prefetch(client, &limits, t0).is_some()
+            })
         };
         // The prefetch is stuck under the locks, so this drop waits for its shard.
         drop(running);
@@ -2961,8 +2966,8 @@ fn a_shard_held_past_its_check_fails_the_test_within_its_bound() {
     let _ = release.send(());
     assert!(seen.is_none(), "the body ended with a shard held");
     assert!(
-        waited < BODY + STEP,
-        "the test waited {waited:?}, past its bound of {BODY:?}"
+        waited < bound + STEP,
+        "the test waited {waited:?}, past its bound of {bound:?}"
     );
 }
 
