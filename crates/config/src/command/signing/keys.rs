@@ -34,6 +34,7 @@ use super::import::says_in_place;
 use super::next_keys::{self, Ended, NextFile};
 use super::on::SignOnError;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
+use super::rollover::start::role_word;
 use super::rollover::{Grounds, Rests};
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
 use super::serial_room::Signs;
@@ -519,7 +520,7 @@ impl Locked<'_> {
         let Some(row) = row_of((kind, what), zone, &file, &done) else {
             return Err(self.keys_refused(&id, "a DS record can name no key of the new key file"));
         };
-        let summary = format!("{SUMMARY} {id}");
+        let summary = summary_of(&id, &file);
         let mut work = KeyWork {
             command: command.clone(),
             stage: Stage::Walking,
@@ -1422,6 +1423,17 @@ fn keeps_file(id: &ZoneId, fault: Option<KeyFileFault>) -> NotRenewed {
          retirement of this file, which keeps it under another name",
         super::lost::KEYS_DIR,
     ))
+}
+
+/// What the history says of a change that gives the zone `id` the key file `file`. It names a new key by
+/// its role and its tag.
+fn summary_of(id: &ZoneId, file: &KeyFile) -> String {
+    let is_new = |key: &&StoredKey| key.state() == RolloverState::Incoming;
+    let Some(new) = file.keys().iter().find(is_new) else {
+        return format!("{SUMMARY} {id}");
+    };
+    let (role, tag) = (role_word(new.key().role()), new.key().dnskey().key_tag());
+    format!("{SUMMARY} {id}: the {role} changes, and the new key has the tag {tag}")
 }
 
 /// The row of the change that gives `zone` the key file `file`, where the file `retired` leaves. `None`

@@ -49,10 +49,16 @@ impl Caller<'_> {
 
     /// The rows of the audit of `ledger` whose action is `action`.
     fn rows(&self, ledger: &str, action: &str) -> usize {
+        self.details(ledger, action).len()
+    }
+
+    /// What each of those rows says.
+    fn details(&self, ledger: &str, action: &str) -> Vec<Value> {
         let page = self.server.api("GET", "/api/audit?limit=200", "");
         let rows = page["rows"].as_array().expect("the rows").iter();
         rows.filter(|row| row["ledger"] == ledger && row["action"] == action)
-            .count()
+            .map(|row| row["detail"].clone())
+            .collect()
     }
 }
 
@@ -183,6 +189,14 @@ fn a_person_changes_a_key_and_thinks_again() {
     assert_eq!(
         (person.keys(), person.rows("configuration", "keys")),
         (2, 1)
+    );
+
+    let tag = started.2["tag"].as_u64().expect("the tag");
+    let detail = person.details("configuration", "keys").remove(0);
+    let detail = detail.as_str().expect("the words of the row");
+    assert!(
+        detail.ends_with(&format!("the new key has the tag {tag}")),
+        "{detail}"
     );
 
     let first = json!({"seen": person.seen()});

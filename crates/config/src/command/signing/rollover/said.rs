@@ -271,8 +271,8 @@ impl Step {
         mark_of(&[apex, self.file.octets(), serial, &goal])
     }
 
-    /// What the person saw, for the audit.
-    fn shown(&self) -> String {
+    /// What the person saw, for the audit. `tags` are the tags of the keys in the file.
+    fn shown(&self, tags: &[u16]) -> String {
         let version = self.brought.map_or_else(
             || String::from("no version yet"),
             |serial| format!("the version {}", serial.value()),
@@ -282,7 +282,9 @@ impl Step {
             Some(GoalChoice::Cancel) => "the goal to cancel",
             None => "no goal",
         };
-        format!("the key file {}, {version}, {goal}", self.file)
+        let tags: Vec<_> = tags.iter().map(u16::to_string).collect();
+        let keys = tags.join(", ");
+        format!("the keys {keys}, {version}, {goal}")
     }
 }
 
@@ -357,7 +359,7 @@ impl Locked<'_> {
         if !is_settled || self.unsettled().of(zone).is_some() {
             return Err(SayRefused::NotFree(zone.clone()));
         }
-        let (step, chosen) = self.step_of(at, by, word)?;
+        let (step, chosen, tags) = self.step_of(at, by, word)?;
         if step.mark(&apex) != ask.seen {
             return Err(SayRefused::LookAgain(zone.clone()));
         }
@@ -378,7 +380,7 @@ impl Locked<'_> {
         }
 
         let now = UnixSeconds::new(self.wall_now());
-        let shown = step.shown();
+        let shown = step.shown(&tags);
         let row = NewOverride {
             audit: rand::random(),
             command: id,
@@ -430,13 +432,14 @@ impl Locked<'_> {
         Ok(answer.ok_or_else(|| OverrideError::NotSettled(format!("the override {id}")))?)
     }
 
-    /// The step of the rollover of `zone` with its goal, where the caller can say `word` about it.
+    /// The step of the rollover of `zone` with its goal and the tags of its keys, where the caller can say
+    /// `word` about it.
     fn step_of(
         &self,
         zone: &zone::Zone,
         by: &By,
         word: RolloverWord,
-    ) -> Result<(Step, Option<GoalChoice>), SayRefused> {
+    ) -> Result<(Step, Option<GoalChoice>, Vec<u16>), SayRefused> {
         let id = zone.id();
         let not_free = || SayRefused::NotFree(id.clone());
         let not_read = |fault| SayRefused::NotRead {
@@ -485,6 +488,8 @@ impl Locked<'_> {
             brought,
             goal: rows.goal,
         };
-        Ok((step, chosen))
+        let keys = file.keys().iter();
+        let tags = keys.map(|key| key.key().dnskey().key_tag()).collect();
+        Ok((step, chosen, tags))
     }
 }

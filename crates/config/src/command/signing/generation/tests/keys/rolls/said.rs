@@ -180,7 +180,12 @@ fn a_word_of_a_person_is_kept_and_audited() {
             assert_eq!((&*row.actor, row.result.as_ref()), ("a", Some(&answer)));
             assert!(row.said.ends_with(&seen), "{case}: {}", row.said);
             let file = zone.file().identity().to_string();
-            assert!(row.shown.contains(&file), "{case}: {}", row.shown);
+            assert!(!row.shown.contains(&file), "{case}: {}", row.shown);
+            for key in zone.file().keys() {
+                let tag = key.key().dnskey().key_tag().to_string();
+                let has_tag = (row.shown.split([' ', ','])).any(|word| word == tag);
+                assert!(has_tag, "{case}, {tag}: {}", row.shown);
+            }
 
             let stood = (server.goal(), server.facts());
             for start in ["first", "second"] {

@@ -191,7 +191,7 @@ fn by_command(command: &Option<CommandId>) -> String {
     named.map_or_else(String::new, |command| format!(": {}", command.as_str()))
 }
 
-const fn role_word(role: KeyRole) -> &'static str {
+pub(in crate::command::signing) const fn role_word(role: KeyRole) -> &'static str {
     match role {
         KeyRole::Zsk => "ZSK",
         KeyRole::Ksk => "KSK",

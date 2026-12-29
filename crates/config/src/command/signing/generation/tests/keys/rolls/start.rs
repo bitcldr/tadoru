@@ -162,7 +162,7 @@ fn is_doubled(zone: &Zoned, server: &Server, old: [u8; 32], case: &str) {
 /// A person starts the rollover of a KSK and of a CSK. The ledger names the person and the new key, and
 /// the answer has its DS with the words that it is too early for the parent. A repeat, also after a start
 /// of the server, gives the same answer and makes no key. A cancel ends with the old key alone.
-/// Breaks: the row names the first key that a DS can name. The settle writes the mark of a ZSK start. The
+/// Breaks: the row names the first key that a DS can name. The history names no key. The settle writes the mark of a ZSK start. The
 /// answer is not looked up. The DS has no condition. A key file that does not read counts as another one.
 #[test]
 fn a_person_starts_the_rollover_of_the_key_that_the_parent_names() {
@@ -199,6 +199,12 @@ fn a_person_starts_the_rollover_of_the_key_that_the_parent_names() {
         );
         assert_eq!(row.state, CommandState::Activated, "{case}");
         assert_eq!(KeysRow::of(&row).unwrap().kind, KeysKind::KeyRollover);
+        let word = if role == KeyRole::Ksk { "KSK" } else { "CSK" };
+        let new = format!(
+            "the {word} changes, and the new key has the tag {}",
+            started.tag
+        );
+        assert!(row.summary.ends_with(&new), "{case}: {}", row.summary);
         let octets = zone.keys.octets(CURRENT);
         for _ in 0..2 {
             assert_eq!(server.start_of("start", role).unwrap(), started, "{case}");
