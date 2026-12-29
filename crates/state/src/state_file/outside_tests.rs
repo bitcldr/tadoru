@@ -180,11 +180,20 @@ fn a_start_a_salvage_and_a_rewrite_keep_the_mark_and_each_row() {
 
 /// A backup carries each row. A restore of its accounts, and a restore that keeps the accounts of the machine,
 /// keep each row and empty the mark: the settings that come with a restore are not those that the mark stands
-/// for. An empty mark comes in too. Breaks: keep the mark in one of the two.
+/// for. An empty mark comes in too. The numbers of the answers begin at zero again. Breaks: keep the mark or the numbers in
+/// one of the two.
 #[test]
 fn both_kinds_of_restore_empty_the_mark_and_keep_the_rest() {
     let root = root_with_people();
-    let wanted = rows_of(root.path());
+    // The number of the newest answer is the last column of a person.
+    let mut wanted = rows_of(root.path());
+    for row in &mut wanted {
+        if row.starts_with("outside_identities") {
+            let (rest, _) = row.rsplit_once(", ").unwrap();
+            *row = format!("{rest}, Integer(0)");
+        }
+    }
+    assert_ne!(rows_of(root.path()), wanted);
     let directory = tempfile::tempdir().unwrap();
     let archive = archived(root.path(), directory.path());
     let carried: Option<Vec<u8>> = Connection::open(&archive)

@@ -687,22 +687,290 @@ fn a_login_of_a_provider_keeps_the_limit_of_the_sessions() {
     assert!(stands(&home, &home.ada, "s-1") && stands(&home, &home.ada, "s-64"));
 }
 
-/// An account whose rights would not read after the login gets no session, and nothing of the login stays. Break: leave
-/// the read of the rights out.
+/// Ada with a session through her link, and what is left of it once the provider refused her: nothing of the provider, and
+/// one row of the history with the server as its actor.
+fn with_a_session(home: &Home) {
+    home.session("a-link", &home.ada, Some((MARK, "link")));
+    assert_eq!(home.groups(NOW), ["family"]);
+}
+
+fn lost_it_all(home: &Home, place: &str) {
+    let found: String = home
+        .store
+        .locked()
+        .query_row(
+            "SELECT (SELECT count(*) FROM outside_members) || (SELECT count(*) FROM sessions)
+                 || (SELECT coalesce(login_at, ' none ') FROM outside_identities WHERE id = 'link')
+                 || (SELECT actor_name || detail FROM account_changes ORDER BY rowid DESC LIMIT 1)",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(found, "00 none server-family", "{place}");
+}
+
+/// Change the schema of the store in a way that only a test does.
+fn trigger(home: &Home, sql: &str) {
+    let connection = rusqlite::Connection::open(home.store.path()).unwrap();
+    connection.execute_batch(sql).unwrap();
+}
+
+/// A row that the login needs and that does not read refuses the login, and the refusal is not lost: a known person has
+/// nothing of the provider any more, and an older login on its way is crossed. A new person leaves nothing. Breaks: give
+/// the error and take the refusal back with it, or leave the read of the rights out.
 #[test]
-fn a_login_into_rights_that_do_not_read_writes_nothing() {
+fn a_login_that_meets_a_row_that_does_not_read_is_refused() {
+    let steps = [
+        (
+            "the role of the new group",
+            "UPDATE account_groups SET role = 'newer' WHERE name = 'crew'",
+        ),
+        (
+            "a right of the new group",
+            "INSERT INTO section_rights (account_group, section, level) SELECT id, 'newer', 'view' FROM account_groups WHERE name = 'crew'",
+        ),
+        (
+            "the role of the account",
+            "UPDATE accounts SET role = 'newer' WHERE name = 'ada'",
+        ),
+        (
+            "a line of the map",
+            "UPDATE group_map SET remote = CAST(x'ff' AS TEXT) WHERE remote = 'other'",
+        ),
+        (
+            "the name of the account",
+            "UPDATE accounts SET name = CAST(x'616461ff' AS TEXT) WHERE name = 'ada'",
+        ),
+    ];
+    for (place, step) in steps {
+        let home = Home::new();
+        let crew = home.group("crew", Role::Limited);
+        maps(&home, HOME, "crew", &crew);
+        maps(&home, HOME, "other", &crew);
+        with_a_session(&home);
+        let old = Try {
+            before: Some(home.store.answers_before()),
+            ..of("link", &[&home.family])
+        };
+        home.sql(step);
+        let refused = of("link", &["crew"]).finish(&home.store, "s-1").unwrap();
+        assert!(
+            matches!(refused, OutsideLoggedIn::Unread(_)),
+            "{place}: {refused:?}"
+        );
+        lost_it_all(&home, place);
+        let crossed = old.finish(&home.store, "s-1").unwrap();
+        assert_eq!(crossed, OutsideLoggedIn::Crossed, "{place}");
+        lost_it_all(&home, place);
+    }
+
     let home = Home::new();
     let crew = home.group("crew", Role::Limited);
     maps(&home, HOME, "crew", &crew);
     home.sql("UPDATE account_groups SET role = 'newer' WHERE name = 'crew'");
     let before = all(&home);
-    for subject in ["link", "new"] {
-        let failed = of(subject, &["crew"]).finish(&home.store, "s-1");
-        assert!(
-            matches!(failed, Err(StoreError::Unreadable { .. })),
-            "{failed:?}"
+    let old = Try {
+        before: Some(home.store.answers_before()),
+        ..of("new", &[&home.family])
+    };
+    let refused = of("new", &["crew"]).finish(&home.store, "s-1").unwrap();
+    assert!(matches!(refused, OutsideLoggedIn::Unread(_)), "{refused:?}");
+    assert_eq!(
+        old.finish(&home.store, "s-1").unwrap(),
+        OutsideLoggedIn::Crossed
+    );
+    assert_eq!(all(&home), before);
+}
+
+/// A write that the store does not take in the middle of a good login refuses it too, where the store takes the refusal.
+/// Where it does not, the caller gets the error and nothing changed. Break: refuse for a row that does not read alone.
+#[test]
+fn a_login_that_the_store_does_not_take_is_refused_where_it_can_be() {
+    let home = Home::new();
+    let family = home.family.clone();
+    with_a_session(&home);
+    trigger(
+        &home,
+        "CREATE TRIGGER no_start BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'no session'); END",
+    );
+    let before = all(&home);
+    let new = of("new", &[&family]).finish(&home.store, "s-1");
+    assert!(matches!(new, Err(StoreError::Failed { .. })), "{new:?}");
+    assert_eq!(all(&home), before);
+    let refused = of("link", &[&family]).finish(&home.store, "s-1").unwrap();
+    assert!(matches!(refused, OutsideLoggedIn::Unread(_)), "{refused:?}");
+    lost_it_all(&home, "no session");
+
+    let home = Home::new();
+    with_a_session(&home);
+    trigger(
+        &home,
+        "CREATE TRIGGER no_end BEFORE UPDATE ON outside_identities BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    let before = all(&home);
+    let failed = of("link", &[&home.family]).finish(&home.store, "s-1");
+    assert!(
+        matches!(failed, Err(StoreError::Failed { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(all(&home), before);
+}
+
+/// A name or a name to show that is longer than a row of the history takes, as a restore can bring, stops no refusal and
+/// no login. The row has the start of it, cut at a character. Break: give the name to the row as it is.
+#[test]
+fn a_long_name_stops_no_refusal() {
+    let long = format!("a{}", "\u{e9}".repeat(600));
+    let home = Home::new();
+    let crew = home.group("crew", Role::Limited);
+    maps(&home, HOME, "crew", &crew);
+    no_password(&home);
+    with_a_session(&home);
+    home.sql(&format!(
+        "UPDATE accounts SET name = '{long}', display = '{long}' WHERE id = '{}'",
+        home.ada.id
+    ));
+    let mut whole = of("link", &["crew"]);
+    whole.display = Some("Ada".to_owned());
+    whole.done(&home.store, "s-0");
+    assert_eq!(home.groups(NOW), ["crew"]);
+    of("link", &[&home.family]).done(&home.store, "s-1");
+
+    let refused = of("link", &[]).finish(&home.store, "s-1").unwrap();
+    assert_eq!(refused, OutsideLoggedIn::NoAccount);
+    lost_it_all(&home, "a long name");
+    let row = rows(&home, 1).remove(0);
+    assert_eq!(
+        row.1,
+        long[..1023],
+        "the last character of 1,024 octets is half a one"
+    );
+}
+
+/// A refusal of a person with no account counts for an older answer that comes after it, so that answer makes no account.
+/// The same for a link that went since. Another person at the same time comes in, and so does the person with a login that
+/// asks after the refusal. Break: keep no number of a person who has no link.
+#[test]
+fn a_refused_person_gets_no_account_from_an_older_answer() {
+    let home = Home::new();
+    let store = &home.store;
+    let chiefs = home.group("chiefs", Role::Admin);
+    maps(&home, HOME, "chiefs", &chiefs);
+    let many: Vec<String> = (0..65)
+        .map(|n| {
+            let group = home.group(&format!("g{n}"), Role::Limited);
+            maps(&home, HOME, &format!("r{n}"), &group);
+            format!("r{n}")
+        })
+        .collect();
+    for (subject, groups, wanted) in [
+        ("bea", vec![], OutsideLoggedIn::NoAccount),
+        ("cid", many, OutsideLoggedIn::TooManyGroups),
+    ] {
+        let at = |subject| Try {
+            before: Some(store.answers_before()),
+            ..of(subject, &["chiefs"])
+        };
+        let (old, other) = (
+            at(subject),
+            at(if subject == "bea" { "dan" } else { "eve" }),
         );
-        assert_eq!(all(&home), before);
+        let refused = Try {
+            groups,
+            ..of(subject, &[])
+        };
+        assert_eq!(refused.finish(store, "s-1").unwrap(), wanted);
+        let before = all(&home);
+        assert_eq!(old.finish(store, "s-1").unwrap(), OutsideLoggedIn::Crossed);
+        assert_eq!(all(&home), before, "{subject}");
+        assert!(other.done(store, &format!("{subject}-other")).1);
+        assert!(of(subject, &["chiefs"]).done(store, subject).1);
+    }
+
+    let old = Try {
+        before: Some(store.answers_before()),
+        ..of("link", &["chiefs"])
+    };
+    of("link", &[&home.family]).done(store, "a-1");
+    home.sql("DELETE FROM outside_identities WHERE id = 'link'");
+    assert_eq!(old.finish(store, "a-2").unwrap(), OutsideLoggedIn::Crossed);
+    // A link that somebody makes again has no number yet.
+    put_outside_identity(store, "link", &home.ada.id, HOME, None).unwrap();
+    assert_eq!(old.finish(store, "a-3").unwrap(), OutsideLoggedIn::Crossed);
+}
+
+/// The memory of the refusals has a bound. Past it, each person with no account whose login began before the oldest one
+/// that went is refused, and a login that begins now is not. Break: forget the oldest one and say nothing.
+#[test]
+fn a_full_memory_of_refusals_lets_nobody_in() {
+    let home = Home::new();
+    let store = &home.store;
+    let family = home.family.clone();
+    let old = |subject| Try {
+        before: Some(store.answers_before()),
+        ..of(subject, &[&family])
+    };
+    let (bea, cid, ada) = (old("bea"), old("cid"), old("link"));
+    let refuse = |subject| {
+        let refused = of(subject, &[]).finish(store, "s-1").unwrap();
+        assert_eq!(refused, OutsideLoggedIn::NoAccount);
+    };
+    refuse("bea");
+    for _ in 1..KEPT {
+        refuse("somebody");
+    }
+    assert!(cid.done(store, "c-1").1, "all of them are kept");
+    let dan = old("dan");
+    for login in [
+        &bea,
+        &Try {
+            subject: "eve",
+            ..bea.clone()
+        },
+    ] {
+        assert_eq!(
+            login.finish(store, "s-1").unwrap(),
+            OutsideLoggedIn::Crossed
+        );
+    }
+    assert!(
+        !ada.done(store, "a-1").1,
+        "the row of a known person has the number"
+    );
+    assert!(dan.done(store, "d-1").1);
+    let kept = store.answers.heard().kept.len();
+    assert_eq!(kept, KEPT);
+}
+
+/// An archive can have the highest number of an answer that the table takes. After either kind of restore, a person of the
+/// archive and a new one log in, and a refusal takes what the login before gave. Break: keep the numbers.
+#[test]
+fn the_highest_number_of_an_answer_stops_no_login_after_a_restore() {
+    use crate::state_file::{RestoreWitness, accounts_snapshot, testing::restored_in_place};
+    const HIGHEST: &str = "UPDATE outside_identities SET answer = 9007199254740991";
+    let home = Home::new();
+    let family = home.family.clone();
+    home.sql(HIGHEST);
+    let folder = tempfile::tempdir().unwrap();
+    let root = home.store.path().parent().unwrap();
+    let archive = accounts_snapshot(root, folder.path()).unwrap().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    for accounts in [Some(archive.as_path()), None] {
+        restored_in_place(new.path(), accounts, RestoreWitness::Unmade, false).unwrap();
+        let store = command_store(new.path()).unwrap();
+        put_sign_in_state(&store, Some(HOME), Some(MARK), 30).unwrap();
+        count_on(&store.locked(), true).unwrap();
+        of("link", &[&family]).done(&store, "s-1");
+        let subject = if accounts.is_some() { "bea" } else { "cid" };
+        assert!(of(subject, &[&family]).done(&store, "s-2").1);
+        let refused = of(subject, &[]).finish(&store, "s-3").unwrap();
+        assert_eq!(refused, OutsideLoggedIn::NoAccount);
+        assert!(store.session("s-2").unwrap().is_none());
+        store.locked().execute_batch(HIGHEST).unwrap();
+        store
+            .locked()
+            .execute_batch("DELETE FROM sessions")
+            .unwrap();
     }
 }
 

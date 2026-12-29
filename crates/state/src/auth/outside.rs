@@ -99,10 +99,14 @@ const MAX_LINKS_OF_ACCOUNT: usize = 8;
 
 /// Empty the mark in the build of a restore on `connection`. The settings that a restore brings are not the ones
 /// that the mark stands for, so no session and no login of before counts until a start compares them.
+///
+/// The numbers of the answers start again at zero. They order the logins on their way, and none lives over a restore. A
+/// number of an archive can be the highest one that the table takes, and then no login after it gets one.
 pub(crate) fn end_mark(connection: &Connection) -> rusqlite::Result<()> {
-    connection
-        .execute("UPDATE main.sign_in_state SET mark = NULL", [])
-        .map(drop)
+    connection.execute_batch(
+        "UPDATE main.sign_in_state SET mark = NULL;
+         UPDATE main.outside_identities SET answer = 0;",
+    )
 }
 
 /// What the copy of the part in `schema` holds that no write of this store makes, or `None`: a row that names

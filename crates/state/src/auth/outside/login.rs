@@ -2,11 +2,16 @@
 //!
 //! All of it is one transaction, and it asks again for what the login began with. So a login that began under other
 //! settings leaves nothing, and a refusal of the provider ends at once what an earlier login gave.
+//!
+//! No answer of the provider is lost. The login is judged first, in a part of the transaction of its own. If it does not
+//! let the person in, all that this part wrote is taken back, and the refusal is written alone. So a row that does not read
+//! refuses the login, and it never keeps the rights of an earlier one.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use ring::digest;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use tadoru_core::account::{NAME_LIMIT, check_display, check_name};
 use tadoru_core::login_provider::SignUp;
@@ -19,6 +24,7 @@ use super::super::{
     logged_in, new_account_id, one_account, short_enough, write_change, write_row_with,
 };
 use super::{MAX_LINKS_OF_ACCOUNT, SOURCE, live};
+use crate::control::truncated;
 use crate::error::StoreError;
 
 #[cfg(test)]
@@ -35,23 +41,76 @@ const NO_NAME: &str = "user";
 #[derive(Debug, Clone, Copy)]
 pub struct AnswersBefore(i64);
 
-/// The number of the newest answer of a provider that this store wrote.
+/// How many answers [`Answers`] keeps with their person.
+const KEPT: usize = 1024;
+
+/// The person of an answer: a digest of the issuer and the subject, so that each one takes the same room.
+type Who = [u8; 32];
+
+/// The answers of the provider that this process heard.
+///
+/// A row holds the number of the newest answer about its person. A person who was refused at the first login has no row,
+/// and a link that goes takes its number with it. So the newest answers are kept here too, each with its person. Else an
+/// older answer that comes in later makes an account with groups that the provider took away since.
+///
+/// The memory of the process is enough. An answer matters to a login that asked before it, and no login on its way outlives
+/// the process.
 #[derive(Debug, Default)]
-pub(in crate::auth) struct Answers(AtomicI64);
+pub(in crate::auth) struct Answers(Mutex<Heard>);
+
+#[derive(Debug, Default)]
+struct Heard {
+    /// The newest number.
+    number: i64,
+    /// The newest answers, the oldest first.
+    kept: VecDeque<(i64, Who)>,
+    /// The number of the newest answer that is not in `kept` any more. It can be about anybody.
+    forgotten: i64,
+}
 
 impl Answers {
     /// The number that the store holds as it opens.
     pub(in crate::auth) fn of(connection: &rusqlite::Connection) -> rusqlite::Result<Self> {
-        highest(connection).map(|highest| Self(AtomicI64::new(highest)))
+        let heard = Heard {
+            number: highest(connection)?,
+            ..Heard::default()
+        };
+        Ok(Self(Mutex::new(heard)))
     }
 
-    /// Take the next number. A restore can bring a higher one than this store gave, so the rows are asked too. A number
-    /// of a write that fails is not given again.
-    fn next(&self, transaction: &Transaction<'_>) -> Result<i64, StoreError> {
+    fn heard(&self) -> MutexGuard<'_, Heard> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take the next number for an answer about `who`. The rows are asked too, in case one has a higher number than this
+    /// process gave. A write that fails leaves its answer here, which costs at most one more login.
+    fn next(&self, transaction: &Transaction<'_>, who: Who) -> Result<i64, StoreError> {
         let stored = highest(transaction).map_err(failed)?;
-        let next = self.0.load(Ordering::SeqCst).max(stored).saturating_add(1);
-        self.0.store(next, Ordering::SeqCst);
-        Ok(next)
+        let mut heard = self.heard();
+        heard.number = heard.number.max(stored).saturating_add(1);
+        let number = heard.number;
+        heard.kept.push_back((number, who));
+        if heard.kept.len() > KEPT
+            && let Some((oldest, _)) = heard.kept.pop_front()
+        {
+            heard.forgotten = oldest;
+        }
+        Ok(number)
+    }
+
+    /// Whether an answer about `who` came after `before`.
+    fn came(&self, who: &Who, before: AnswersBefore) -> bool {
+        let heard = self.heard();
+        let mut newer = heard.kept.iter().rev();
+        newer
+            .by_ref()
+            .take_while(|(number, _)| *number > before.0)
+            .any(|(_, other)| other == who)
+    }
+
+    /// Whether an answer came after `before` whose person is not kept any more.
+    fn forgot(&self, before: AnswersBefore) -> bool {
+        self.heard().forgotten > before.0
     }
 }
 
@@ -107,15 +166,19 @@ pub enum OutsideLoggedIn {
     AccountOff,
     /// The groups would be more than an account can have. A known person lost what the provider gave.
     TooManyGroups,
-    /// Another answer about this person was written since this login asked, and nobody knows which one is newer. The
-    /// person lost what the provider gave, and logs in again.
+    /// Another answer about this person came since this login asked, and nobody knows which one is newer. The person lost
+    /// what the provider gave, and logs in again. Where very many answers came since then, a person with no account here
+    /// gets this too.
     Crossed,
+    /// A row that the login needs does not read, such as a group with a role of a later build. The text is for the log. A
+    /// known person lost what the provider gave.
+    Unread(String),
 }
 
 impl AuthStore {
     /// Which answers this store has now. A login takes it before it asks the token endpoint of the provider.
     pub fn answers_before(&self) -> AnswersBefore {
-        AnswersBefore(self.answers.0.load(Ordering::SeqCst))
+        AnswersBefore(self.answers.heard().number)
     }
 
     /// Finish the login `login` with the session `session`: find or make the account, set the groups that the provider
@@ -128,8 +191,8 @@ impl AuthStore {
     ///
     /// # Errors
     ///
-    /// The errors of the store, and [`StoreError::Unreadable`] where the rights of the account do not read after the
-    /// login. Then nothing is written.
+    /// The errors of the store. Nothing is written then. For a known person that is so only where the store does not take
+    /// the refusal either.
     pub fn finish_outside_login(
         &self,
         login: &OutsideLogin<'_>,
@@ -153,6 +216,7 @@ impl AuthStore {
                     transaction,
                     answers: &self.answers,
                     login,
+                    who: who(login.issuer, login.subject),
                     now: clock(),
                     ended: &ended,
                 };
@@ -163,18 +227,34 @@ impl AuthStore {
     }
 }
 
-/// The person as the store knows it.
-struct Known {
+/// A person who has a link here. Only the ids have to read, so a refusal can always name whom it is about.
+struct Person {
     link: String,
-    account: Account,
+    account: String,
+    /// The name of the account as a row of the history shows it.
+    name: String,
     answer: i64,
 }
+
+/// What a login is before a refusal is written.
+enum Verdict {
+    /// The person is in, and all of it is written.
+    In(OutsideLoggedIn),
+    /// The account is off. What an earlier login gave stays.
+    Off,
+    /// The person does not come in, with this answer.
+    Refused(OutsideLoggedIn),
+}
+
+/// The part of the transaction that a refusal takes back.
+const JUDGED: &str = "outside_login";
 
 /// The last write of one login.
 struct LastWrite<'a> {
     transaction: &'a Transaction<'a>,
     answers: &'a Answers,
     login: &'a OutsideLogin<'a>,
+    who: Who,
     now: UnixSeconds,
     ended: &'a Cell<bool>,
 }
@@ -184,105 +264,141 @@ type Lines = BTreeMap<i64, (String, String)>;
 
 impl LastWrite<'_> {
     fn run(&self, new: &NewSession<'_>, from: &LoginFrom) -> Result<OutsideLoggedIn, StoreError> {
-        let login = self.login;
-        if !live::settings_hold(self.transaction, login.mark, login.issuer)? {
+        if !live::settings_hold(self.transaction, self.login.mark, self.login.issuer)? {
             return Ok(OutsideLoggedIn::SettingsChanged);
         }
-        let known = self.known()?;
-        let lines = self.lines()?;
-        if let Some(known) = &known {
-            if known.answer > login.before.0 {
-                self.refuse(known)?;
-                return Ok(OutsideLoggedIn::Crossed);
+        let person = self.person()?;
+        self.step("SAVEPOINT")?;
+        let (answer, cause) = match self.judge(person.as_ref(), new, from) {
+            Ok(Verdict::In(answer)) => {
+                self.step("RELEASE")?;
+                return Ok(answer);
             }
-            if known.account.disabled_at.is_some() {
-                // The answer counts as one, so an older login that is still on its way is not taken for a newer one.
-                self.answered(&known.link)?;
-                return Ok(OutsideLoggedIn::AccountOff);
-            }
-            let needs_group = login.sign_up == SignUp::Mapped && !known.account.has_password();
-            if needs_group && lines.is_empty() {
-                self.refuse(known)?;
-                return Ok(OutsideLoggedIn::NoAccount);
-            }
-        } else {
-            let allowed = match login.sign_up {
-                SignUp::Off => false,
-                SignUp::Mapped => !lines.is_empty(),
-                SignUp::All => true,
-            };
-            if !allowed {
-                return Ok(OutsideLoggedIn::NoAccount);
-            }
-            let groups: BTreeSet<&str> = lines.values().map(|(group, _)| group.as_str()).collect();
-            if groups.len() > MAX_GROUPS_OF_ACCOUNT {
-                return Ok(OutsideLoggedIn::TooManyGroups);
-            }
-        }
-        let made = known.is_none();
-        let known = match known {
-            Some(known) => known,
-            None => self.sign_up(new, from)?,
+            Ok(Verdict::Off) => (OutsideLoggedIn::AccountOff, None),
+            Ok(Verdict::Refused(answer)) => (answer, None),
+            Err(error) => (OutsideLoggedIn::Unread(error.to_string()), Some(error)),
         };
-        let by = own(
-            &known.account.id,
-            &known.account.name,
-            new.id,
-            from.address(),
-        );
-        let before = self.take_groups(&known.link)?;
-        self.give(&known.link, &lines)?;
-        if groups_held(self.transaction, &known.account.id, None)? > MAX_GROUPS_OF_ACCOUNT {
-            self.take_groups(&known.link)?;
-            self.refuse_with(&known, before)?;
-            return Ok(OutsideLoggedIn::TooManyGroups);
+        let unread = matches!(cause, Some(StoreError::Unreadable { .. }));
+        let refused = self
+            .step("ROLLBACK TO")
+            .and_then(|()| self.step("RELEASE"))
+            .and_then(|()| match &person {
+                // The answer counts as one, so an older login that is still on its way is not taken for a newer one.
+                Some(person) if answer == OutsideLoggedIn::AccountOff => {
+                    self.answered(&person.link)
+                }
+                Some(person) => self.refuse(person),
+                None => self.answers.next(self.transaction, self.who).map(drop),
+            });
+        match (cause, refused) {
+            // Nobody lost anything, and a store that fails is no answer to a new person.
+            (Some(error), Ok(())) if person.is_none() && !unread => Err(error),
+            (_, Ok(())) => Ok(answer),
+            (Some(error), Err(_)) | (None, Err(error)) => Err(error),
         }
-        self.record_groups(&known.account, &by, &before, &lines.into_values().collect())?;
-        self.answered(&known.link)?;
-        self.let_in(&known.link, Some(self.now))?;
+    }
+
+    fn step(&self, step: &str) -> Result<(), StoreError> {
+        self.transaction
+            .execute_batch(&format!("{step} {JUDGED}"))
+            .map_err(failed)
+    }
+
+    /// Whether the person comes in, with all the writes of it. The caller takes the writes back in each other case.
+    fn judge(
+        &self,
+        person: Option<&Person>,
+        new: &NewSession<'_>,
+        from: &LoginFrom,
+    ) -> Result<Verdict, StoreError> {
+        let login = self.login;
+        let crossed = match person {
+            Some(person) => person.answer > login.before.0,
+            None => self.answers.forgot(login.before),
+        };
+        if crossed || self.answers.came(&self.who, login.before) {
+            return Ok(Verdict::Refused(OutsideLoggedIn::Crossed));
+        }
+        let account = match person {
+            None => None,
+            Some(person) => Some(one_account(self.transaction, &person.account)?.ok_or_else(
+                || {
+                    let what = "its account is not there";
+                    StoreError::unreadable("outside_identities", &person.link, what)
+                },
+            )?),
+        };
+        if account
+            .as_ref()
+            .is_some_and(|account| account.disabled_at.is_some())
+        {
+            return Ok(Verdict::Off);
+        }
+        let lines = self.lines()?;
+        let allowed = match login.sign_up {
+            SignUp::Mapped => {
+                !lines.is_empty() || account.as_ref().is_some_and(Account::has_password)
+            }
+            SignUp::Off => account.is_some(),
+            SignUp::All => true,
+        };
+        if !allowed {
+            return Ok(Verdict::Refused(OutsideLoggedIn::NoAccount));
+        }
+        let made = account.is_none();
+        let (link, account) = match (person, account) {
+            (Some(person), Some(account)) => (person.link.clone(), account),
+            _ => self.sign_up(new, from)?,
+        };
+        let by = own(&account.id, &account.name, new.id, from.address());
+        let before = self.take_groups(&link)?;
+        self.give(&link, &lines)?;
+        if groups_held(self.transaction, &account.id, None)? > MAX_GROUPS_OF_ACCOUNT {
+            return Ok(Verdict::Refused(OutsideLoggedIn::TooManyGroups));
+        }
+        let subject = (account.id.as_str(), account.name.as_str());
+        self.record_groups(subject, &by, &before, &lines.into_values().collect())?;
+        self.answered(&link)?;
+        self.let_in(&link, Some(self.now))?;
         if !made {
-            self.show(&known.account, &by)?;
+            self.show(&account, &by)?;
         }
         // An account whose rights do not read is refused at each request, so it gets no session either.
-        rights_in(self.transaction, &known.account.id, self.now, || {})?;
+        rights_in(self.transaction, &account.id, self.now, || {})?;
         let session = Session {
             id: new.id.to_owned(),
             verifier: new.verifier.to_owned(),
-            account: known.account.id.clone(),
+            account: account.id,
             csrf: new.csrf.to_owned(),
             created_at: new.created_at,
             expires_at: new.expires_at,
         };
-        self.start(&session, &known.link)?;
+        self.start(&session, &link)?;
         if logged_in(self.transaction, &session, from)? {
             self.ended.set(true);
         }
-        Ok(OutsideLoggedIn::Done { session, made })
+        Ok(Verdict::In(OutsideLoggedIn::Done { session, made }))
     }
 
     /// The person, by the issuer and the subject alone.
-    fn known(&self) -> Result<Option<Known>, StoreError> {
-        let row: Option<(String, String, i64)> = self
-            .transaction
+    fn person(&self) -> Result<Option<Person>, StoreError> {
+        self.transaction
             .query_row(
-                "SELECT id, account, answer FROM outside_identities
-                 WHERE source = ?1 AND issuer = ?2 AND subject = ?3",
+                "SELECT person.id, person.account, person.answer, coalesce(accounts.name, '')
+                 FROM outside_identities AS person LEFT JOIN accounts ON accounts.id = person.account
+                 WHERE person.source = ?1 AND person.issuer = ?2 AND person.subject = ?3",
                 params![SOURCE, self.login.issuer, self.login.subject],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok(Person {
+                        link: row.get(0)?,
+                        account: row.get(1)?,
+                        answer: row.get(2)?,
+                        name: shown(row, 3)?,
+                    })
+                },
             )
             .optional()
-            .map_err(failed)?;
-        let Some((link, account, answer)) = row else {
-            return Ok(None);
-        };
-        let account = one_account(self.transaction, &account)?.ok_or_else(|| {
-            StoreError::unreadable("outside_identities", &link, "its account is not there")
-        })?;
-        Ok(Some(Known {
-            link,
-            account,
-            answer,
-        }))
+            .map_err(failed)
     }
 
     /// The lines of the map whose name at the provider is one of the person's, octet for octet.
@@ -311,7 +427,11 @@ impl LastWrite<'_> {
     }
 
     /// Make an account of the role `limited` with no password, and its link.
-    fn sign_up(&self, new: &NewSession<'_>, from: &LoginFrom) -> Result<Known, StoreError> {
+    fn sign_up(
+        &self,
+        new: &NewSession<'_>,
+        from: &LoginFrom,
+    ) -> Result<(String, Account), StoreError> {
         let account = Account {
             id: new_account_id(),
             name: self.free_name()?,
@@ -326,8 +446,9 @@ impl LastWrite<'_> {
         insert_account(self.transaction, &account)
             .map_err(|error| StoreError::failed("making an account", &error))?;
         let by = own(&account.id, &account.name, new.id, from.address());
+        let subject = (account.id.as_str(), account.name.as_str());
         self.record(
-            &account,
+            subject,
             &by,
             AccountAction::Create,
             Some(account.role.label()),
@@ -336,18 +457,13 @@ impl LastWrite<'_> {
         let link = link(self.transaction, &account.id, person)?.ok_or_else(|| {
             StoreError::failed("making a link", &"a new account has too many links")
         })?;
-        let issuer = self.login.issuer;
         self.record(
-            &account,
+            subject,
             &by,
             AccountAction::LinkAdd,
-            Some(&issuer[..issuer.floor_char_boundary(MAX_TEXT)]),
+            Some(&truncated(self.login.issuer, MAX_TEXT)),
         )?;
-        Ok(Known {
-            link,
-            account,
-            answer: 0,
-        })
+        Ok((link, account))
     }
 
     /// The name for a new account: the one at the provider, or with the first free number behind it. A name that is
@@ -408,31 +524,27 @@ impl LastWrite<'_> {
             self.now,
             by,
             AccountAction::Display.label(),
-            (&account.id, &account.name),
-            (Some(display), Some(was)),
+            (&account.id, &truncated(&account.name, MAX_TEXT)),
+            (Some(display), Some(&truncated(was, MAX_TEXT))),
         )
     }
 
-    /// End what the provider gave the person, also where an earlier login gave it.
-    fn refuse(&self, known: &Known) -> Result<(), StoreError> {
-        let before = self.take_groups(&known.link)?;
-        self.refuse_with(known, before)
-    }
-
-    /// [`LastWrite::refuse`] for groups that went already. The server ends them, so the person is not the actor.
-    fn refuse_with(
-        &self,
-        known: &Known,
-        before: BTreeSet<(String, String)>,
-    ) -> Result<(), StoreError> {
+    /// End what the provider gave the person, also where an earlier login gave it. The server ends it, so the person is not
+    /// the actor.
+    ///
+    /// Nothing here depends on what a row says: no text is too long, and a name that does not read is shown as far as it
+    /// does. So it fails only where the store fails.
+    fn refuse(&self, person: &Person) -> Result<(), StoreError> {
         let by = Acting::server();
-        self.answered(&known.link)?;
-        self.let_in(&known.link, None)?;
-        self.record_groups(&known.account, &by, &before, &BTreeSet::new())?;
+        let before = self.take_groups(&person.link)?;
+        self.answered(&person.link)?;
+        self.let_in(&person.link, None)?;
+        let subject = (person.account.as_str(), person.name.as_str());
+        self.record_groups(subject, &by, &before, &BTreeSet::new())?;
         end_sessions_through(
             self.transaction,
-            &known.account.id,
-            &known.link,
+            &person.account,
+            &person.link,
             &by,
             self.now,
         )?;
@@ -442,7 +554,7 @@ impl LastWrite<'_> {
 
     /// Give the link the next number: the provider said something about the person.
     fn answered(&self, link: &str) -> Result<(), StoreError> {
-        let answer = self.answers.next(self.transaction)?;
+        let answer = self.answers.next(self.transaction, self.who)?;
         self.transaction
             .execute(
                 "UPDATE outside_identities SET answer = ?2 WHERE id = ?1",
@@ -474,7 +586,7 @@ impl LastWrite<'_> {
                  WHERE held.identity = ?1",
             )
             .map_err(failed)?
-            .query_map([link], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_map([link], |row| Ok((shown(row, 0)?, shown(row, 1)?)))
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)?;
@@ -499,7 +611,7 @@ impl LastWrite<'_> {
     /// One row for the groups that came and those that went, by name. None where the groups are the same.
     fn record_groups(
         &self,
-        account: &Account,
+        account: (&str, &str),
         by: &Acting,
         before: &BTreeSet<(String, String)>,
         after: &BTreeSet<(String, String)>,
@@ -520,12 +632,14 @@ impl LastWrite<'_> {
 
     fn record(
         &self,
-        account: &Account,
+        (id, name): (&str, &str),
         by: &Acting,
         action: AccountAction,
         detail: Option<&str>,
     ) -> Result<(), StoreError> {
-        let subject = (account.id.as_str(), account.name.as_str());
+        // The id says who it is, so a name that is too long for the row can be cut.
+        let name = truncated(name, MAX_TEXT);
+        let subject = (id, name.as_str());
         write_change(self.transaction, self.now, by, action, subject, detail)
     }
 
@@ -570,6 +684,23 @@ fn link(
         )
         .map_err(|error| StoreError::failed("making a link", &error))?;
     Ok((written == 1).then_some(id))
+}
+
+/// Who the person `subject` of `issuer` is, for [`Answers`].
+fn who(issuer: &str, subject: &str) -> Who {
+    let mut context = digest::Context::new(&digest::SHA256);
+    context.update(&(issuer.len() as u64).to_be_bytes());
+    context.update(issuer.as_bytes());
+    context.update(subject.as_bytes());
+    let mut who = Who::default();
+    who.copy_from_slice(context.finish().as_ref());
+    who
+}
+
+/// The text in the column `at`, with a mark in place of each octet that is no text.
+fn shown(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<String> {
+    let octets = row.get_ref(at)?.as_bytes()?;
+    Ok(String::from_utf8_lossy(octets).into_owned())
 }
 
 /// `changes` in one text that a row holds. Where they do not fit, the text says how many are left out.
