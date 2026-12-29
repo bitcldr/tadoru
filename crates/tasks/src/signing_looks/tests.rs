@@ -666,6 +666,7 @@ enum Shows {
     /// Nothing comes back to any question.
     Silent,
     /// The keys of the file, and an SOA record with the signature of the first one alone.
+    #[cfg(debug_assertions)]
     OldSignature,
     /// The keys of the file, where the time ended before each signature over the SOA was tried.
     NotEnded,
@@ -820,6 +821,7 @@ impl Net {
         let soa = Some(SignedBy {
             ended: shows != Shows::NotEnded,
             keys: match shows {
+                #[cfg(debug_assertions)]
                 Shows::OldSignature => signers[..1].to_vec(),
                 _ => signers.to_vec(),
             },
@@ -827,14 +829,17 @@ impl Net {
         });
         // The set of the keys has the signature of the KSK or the CSK alone, as a server gives it.
         let of_the_set = keys.iter().filter(|key| key.flags().secure_entry_point());
+        let whole = || {
+            KeysReply::Set(SignedBy {
+                what: keys.to_vec(),
+                keys: of_the_set.clone().cloned().collect(),
+                ended: true,
+            })
+        };
         let set = match shows {
-            Shows::Keys | Shows::Behind(_) | Shows::NotEnded | Shows::OldSignature => {
-                KeysReply::Set(SignedBy {
-                    what: keys.to_vec(),
-                    keys: of_the_set.cloned().collect(),
-                    ended: true,
-                })
-            }
+            Shows::Keys | Shows::Behind(_) | Shows::NotEnded => whole(),
+            #[cfg(debug_assertions)]
+            Shows::OldSignature => whole(),
             Shows::NoKeys => KeysReply::NoSet,
             #[cfg(debug_assertions)]
             Shows::OldSet => {
