@@ -810,7 +810,7 @@ pub(super) fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), S
         None => return Err(format!("there is no {name} in revision {revision}")),
     };
 
-    // Beside the runtime directory, and it keeps the file's name so that a `.toml`
+    // Beside the runtime directory, and it keeps the file's own name so that a `.toml`
     // opens with the right syntax highlighting.
     // Created, never written over. A process identifier is reused and whole
     // seconds repeat, so a name alone is not unique; `create_new` is what makes
@@ -868,9 +868,15 @@ pub(super) fn edit_with(roots: &Roots, name: &str, editor: &str) -> Result<(), S
 }
 
 /// A scratch file nothing else has, holding what the editor will open.
-fn new_scratch(runtime: &Path, name: &str, contents: &[u8]) -> Result<PathBuf, String> {
+pub(super) fn new_scratch(runtime: &Path, name: &str, contents: &[u8]) -> Result<PathBuf, String> {
     use std::io::Write as _;
 
+    // The name of the file alone. A file of a zone has a path, such as `zones/lab/zone.toml`, and a
+    // copy under that path needs directories that are not there.
+    let name = Path::new(name)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("copy");
     let stamp = unix_time();
     for attempt in 0..1000 {
         let path = runtime.join(format!(

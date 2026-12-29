@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::cli::config_command::{
-    SERVED_FILES, applied_online, apply_online, edit_online_with, edit_with, outcome_of,
-    root_flags, route_of, shell_quoted, show,
+    SERVED_FILES, applied_online, apply_online, edit_online_with, edit_with, new_scratch,
+    outcome_of, root_flags, route_of, shell_quoted, show,
 };
 use crate::cli::config_validate::{UNBOUND, passed_lines};
 
@@ -747,4 +747,58 @@ fn a_server_file_to_a_running_server_leaves_the_routes_to_its_write() {
         .and_then(|line| line.strip_prefix("what you typed is at "))
         .expect("the last line names the copy");
     assert_eq!(std::fs::read_to_string(kept).unwrap(), named);
+}
+
+/// The two files of a zone have a path, and an edit of each one with the server stopped is in force.
+/// Break: the copy that the editor opens takes the path of the file, whose directories are not there.
+#[test]
+fn a_file_of_a_zone_is_edited() {
+    let records = "$TTL 300\n@ IN SOA ns.home.arpa. admin.home.arpa. 1 3600 600 86400 300\n@ IN NS ns\n\
+                   ns IN A 192.0.2.1\n";
+    let (dir, roots) = adopted_with_zone(records);
+    let held = |manager: &ConfigManager, name: &str| {
+        let revision = manager.generations().current().unwrap().unwrap();
+        let held = manager.file_of(revision, Path::new(name)).unwrap();
+        String::from_utf8(held.expect("the revision holds the file")).unwrap()
+    };
+    let zone = std::fs::read_dir(roots.config.path.join("zones"))
+        .unwrap()
+        .next()
+        .expect("one zone")
+        .unwrap()
+        .file_name();
+    let zone = zone.to_str().unwrap();
+    let names = ["zone.toml", "records.zone"].map(|file| format!("zones/{zone}/{file}"));
+    let manager = ConfigManager::open(&roots).unwrap();
+    let texts = names.clone().map(|name| held(&manager, &name));
+    drop(manager);
+
+    for (name, before) in names.iter().zip(&texts) {
+        let note = if name.ends_with("zone.toml") {
+            "# a note\n"
+        } else {
+            "; a note\n"
+        };
+        let wanted = format!("{before}{note}");
+        let editor = editor_writing(dir.path(), &wanted);
+        edit_with(&roots, name, editor.to_str().unwrap()).unwrap();
+        let manager = ConfigManager::open(&roots).unwrap();
+        assert_eq!(held(&manager, name), wanted, "{name}");
+    }
+}
+
+/// The copy that an editor opens is a file of the runtime directory itself, whatever path the name has,
+/// and only its owner reads it.
+/// Break: a part of the path of the name is a part of the path of the copy.
+#[test]
+fn a_copy_for_an_editor_stays_in_its_directory() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["zones/lab/zone.toml", "../../x.toml", "/etc/x.toml", "a/.."] {
+        let copy = new_scratch(dir.path(), name, b"text").unwrap();
+        assert_eq!(copy.parent(), Some(dir.path()), "{name}");
+        let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
 }
