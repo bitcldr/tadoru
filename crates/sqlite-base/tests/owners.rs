@@ -462,6 +462,11 @@ const SITES: &[(&str, &str, Role)] = &[
         "witness",
         Role::Administrator,
     ),
+    (
+        "crates/state/src/state_file/testing.rs",
+        "identify",
+        Role::Administrator,
+    ),
     // The fixtures of the ledger in the state file: the file of a test with the ledger, with the
     // ledger at given steps, with every part but `serials`, with the part `serials` dropped, and a
     // ledger file of an older build.
