@@ -600,3 +600,40 @@ fn the_rows_of_ci_read_a_folded_list_and_stop_at_the_next_row() {
     assert_eq!(rows["two"], (None, set(&["d"])));
     assert_eq!(rows["three"], (Some("elsewhere".to_owned()), set(&["e"])));
 }
+
+/// The nightly toolchain that a workflow names in its `NIGHTLY`.
+fn nightly_of(text: &str) -> &str {
+    let mut named = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("  NIGHTLY: "));
+    let nightly = named.next();
+    assert!(nightly.is_some(), "the workflow does not name its nightly");
+    assert_eq!(named.next(), None, "the workflow names two nightlies");
+    nightly.unwrap_or_default()
+}
+
+/// The fuzz jobs build with one nightly of a fixed date. The newest nightly can refuse a dependency
+/// that the one of the day before took, and then a commit that changed nothing fails. The night reads
+/// the build cache of the push, whose key holds the toolchain, so both workflows name the same one.
+/// Break: install `nightly` with no date, or move the date in one workflow alone.
+#[test]
+fn both_workflows_fuzz_with_one_nightly_of_a_fixed_date() {
+    let (ci, night) = (workflow("ci.yml"), workflow("scheduled.yml"));
+    let nightly = nightly_of(&ci);
+    assert_eq!(nightly, nightly_of(&night));
+    let date = nightly.strip_prefix("nightly-").unwrap_or_default();
+    let parts: Vec<_> = date.split('-').map(str::len).collect();
+    assert_eq!(parts, [4, 2, 2], "{nightly}");
+    assert!(
+        date.bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'-')
+    );
+    for (name, text) in [("ci.yml", &ci), ("scheduled.yml", &night)] {
+        for loose in ["+nightly", "install nightly", "RUSTUP_TOOLCHAIN=nightly"] {
+            let found = text
+                .lines()
+                .find(|line| !line.trim_start().starts_with(['#', '-']) && line.contains(loose));
+            assert_eq!(found, None, "{name} takes the newest nightly");
+        }
+    }
+}

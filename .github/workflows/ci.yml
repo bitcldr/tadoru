@@ -17,6 +17,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The nightly toolchain of the fuzz jobs, with a fixed date. The newest one can refuse a dependency
+  # that the one of the day before took. Move the date in a commit of its own, in `ci.yml` and in
+  # `scheduled.yml` together.
+  NIGHTLY: nightly-2026-12-28
 
 # A push that supersedes an earlier one should not leave the earlier one
 # burning runner minutes. This holds on `main` too: pushes come in batches, and
@@ -757,13 +761,11 @@ jobs:
       # Nightly becomes the toolchain of every later step, and of the cache key.
       - name: Install nightly
         run: |
-          rustup toolchain install nightly
-          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
+          rustup toolchain install "$NIGHTLY"
+          echo "RUSTUP_TOOLCHAIN=$NIGHTLY" >> "$GITHUB_ENV"
 
       # The smoke fuzz of scheduled.yml reads this cache under the same key, and saves nothing. The
-      # key holds the version of nightly, which moves each day. So the night reads it only where no
-      # new nightly came out since the push, which is rare, and a push after a new nightly builds
-      # cold too.
+      # key holds the version of nightly, so both workflows name the same one.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates/${{ matrix.crate }}/fuzz
@@ -782,13 +784,13 @@ jobs:
         run: |
           set -euo pipefail
           listed=$(tr ' ' '\n' <<<"$TARGETS" | sort)
-          found=$(cargo +nightly fuzz list | sort)
+          found=$(cargo +"$NIGHTLY" fuzz list | sort)
           if [ "$listed" != "$found" ]; then
             echo "::error::the targets in ci.yml do not match the targets of the crate"
             diff <(echo "$listed") <(echo "$found") || true
             exit 1
           fi
-          cargo +nightly fuzz build
+          cargo +"$NIGHTLY" fuzz build
 
       # Each target runs each input of its seeds and of its regressions once. The corpus
       # directory comes first, because libFuzzer writes to the first directory it is given and
@@ -811,7 +813,7 @@ jobs:
             if [ -d "fuzz/regressions/$target" ]; then
               dirs+=("fuzz/regressions/$target")
             fi
-            if cargo +nightly fuzz run "$target" "${dirs[@]}" -- -runs=0 -timeout=25 \
+            if cargo +"$NIGHTLY" fuzz run "$target" "${dirs[@]}" -- -runs=0 -timeout=25 \
               >"fuzz/logs/$target.log" 2>&1; then
               echo "ok $target"
             else

@@ -15,8 +15,8 @@ name: Scheduled Checks
 # (cargo-deny builds cold, then reads each lock), the lists about 10, the forwarders 8, the root
 # tests 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where
 # the cache holds the build, and the rotation 4 jobs of 45 to 120. On Sunday the harness 15, the
-# comparison 20, the bound 10, the walk 30 and the lookups 10. Most nights the builds of the fuzz start cold,
-# because nightly moves each day, so the smoke fuzz can take longer.
+# comparison 20, the bound 10, the walk 30 and the lookups 10. The first builds after a
+# change of `NIGHTLY` start cold, so the smoke fuzz can then take longer.
 on:
   schedule:
     # Monday to Saturday: the daily suites.
@@ -61,6 +61,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The nightly toolchain of the fuzz jobs, with a fixed date. The newest one can refuse a dependency
+  # that the one of the day before took. Move the date in a commit of its own, in `ci.yml` and in
+  # `scheduled.yml` together.
+  NIGHTLY: nightly-2026-12-28
 
 # One run at a time. A running run is never cancelled. A newer run replaces a run that still waits,
 # so the runs do not pile up: the newest checks the newest commit. Only a run of `main` joins the
@@ -462,13 +466,12 @@ jobs:
       # Nightly becomes the toolchain of every later step.
       - name: Install nightly
         run: |
-          rustup toolchain install nightly
-          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
+          rustup toolchain install "$NIGHTLY"
+          echo "RUSTUP_TOOLCHAIN=$NIGHTLY" >> "$GITHUB_ENV"
 
       # The cache that the fuzz job of `ci.yml` saves on a push, under the same key. This job
       # reads it and saves nothing, so the 10 GB of the repository hold one copy. The key holds the
-      # version of nightly, which moves each day. So this job restores the cache only where no new
-      # nightly came out since the last push, and most nights it builds cold.
+      # version of nightly, so both workflows name the same one.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates/${{ matrix.crate }}/fuzz
@@ -488,13 +491,13 @@ jobs:
         run: |
           set -euo pipefail
           listed=$(tr ' ' '\n' <<<"$TARGETS" | sort)
-          found=$(cargo +nightly fuzz list | sort)
+          found=$(cargo +"$NIGHTLY" fuzz list | sort)
           if [ "$listed" != "$found" ]; then
             echo "::error::the targets in scheduled.yml do not match the targets of the crate"
             diff <(echo "$listed") <(echo "$found") || true
             exit 1
           fi
-          cargo +nightly fuzz build
+          cargo +"$NIGHTLY" fuzz build
 
       # A minute is not a search. It finds what a mutation finds quickly. The search is the
       # rotation below. The targets run side by side: at most as many at once as the host has
@@ -538,7 +541,7 @@ jobs:
             # `-timeout` is per input. Without it a single slow input can run for libFuzzer's
             # default of 1200 seconds inside a 60 second budget.
             local code=0
-            cargo +nightly fuzz run "$target" "${dirs[@]}" -- \
+            cargo +"$NIGHTLY" fuzz run "$target" "${dirs[@]}" -- \
               -max_total_time="$FUZZ_SECONDS" -timeout=25 >"fuzz/logs/$target.log" 2>&1 || code=$?
             echo "$code" >"fuzz/logs/$target.exit"
           }
@@ -800,8 +803,8 @@ jobs:
       - name: Install nightly
         if: steps.plan.outputs.targets != ''
         run: |
-          rustup toolchain install nightly
-          echo "RUSTUP_TOOLCHAIN=nightly" >> "$GITHUB_ENV"
+          rustup toolchain install "$NIGHTLY"
+          echo "RUSTUP_TOOLCHAIN=$NIGHTLY" >> "$GITHUB_ENV"
 
       - name: Install cargo-fuzz
         if: steps.plan.outputs.targets != ''
@@ -836,7 +839,7 @@ jobs:
           # Each target of the part builds before any search starts, so a build does not take a
           # core from a fuzzer.
           for entry in "${targets[@]}"; do
-            (cd "${entry%%:*}" && cargo +nightly fuzz build "${entry#*:}")
+            (cd "${entry%%:*}" && cargo +"$NIGHTLY" fuzz build "${entry#*:}")
           done
           by_cores=$(nproc)
           by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
@@ -859,14 +862,14 @@ jobs:
               dirs+=("fuzz/regressions/$target")
             fi
             local code=0
-            (cd "$dir" && cargo +nightly fuzz run "$target" "${dirs[@]}" -- \
+            (cd "$dir" && cargo +"$NIGHTLY" fuzz run "$target" "${dirs[@]}" -- \
               -max_total_time="$SECONDS_EACH" -timeout=25 -print_final_stats=1) \
               >"$LOGS/$target.log" 2>&1 || code=$?
             # The merge keeps each input that adds coverage. Where it fails, the old corpus stays.
             if [ "$code" = 0 ]; then
               rm -rf "$corpus.new"
               mkdir "$corpus.new"
-              if (cd "$dir" && cargo +nightly fuzz run "$target" "$corpus.new" "$corpus" -- \
+              if (cd "$dir" && cargo +"$NIGHTLY" fuzz run "$target" "$corpus.new" "$corpus" -- \
                 -merge=1 -timeout=25) >>"$LOGS/$target.log" 2>&1; then
                 # The old corpus moves aside before the new one moves in, and goes only after. So a
                 # cancel at any point leaves a whole corpus in one of the two places, and the start
