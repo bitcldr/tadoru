@@ -482,7 +482,12 @@ async fn the_words_of_the_parent_fact_name_both_keys() {
             for part in ["Look at the NS records", "a signature by each of the keys"] {
                 assert_eq!(words.contains(part), lacks_servers_by_parent, "{words}");
             }
-            assert!(words.contains("that record counts and your word does not."));
+            for part in [
+                "is against it, your word does not count. If that server is silent later, your word counts again.",
+                "choose the goal again before you change the parent again, or if such a record comes.",
+            ] {
+                assert!(words.contains(part), "{words}");
+            }
             assert!(!words.contains("the same tag"), "{words}");
         }
     }
@@ -807,10 +812,12 @@ async fn an_address_of_the_root_hints_is_hidden_in_each_list() {
 /// The root hints in force hide an address also where the look had no parent that names them. An address that only
 /// the last days name can be of a hint that left the settings, so it is a count for the same account.
 /// Breaks: the look alone says what is a hint. An old address is public. The server of a parent is not compared.
+/// A hint that is written as an IPv4 address inside an IPv6 one hides nothing.
 #[tokio::test]
 async fn an_address_of_a_hint_of_now_or_of_before_is_hidden() {
     let place = place();
-    place.server("root_hints = [\"192.0.2.77\"]\n");
+    // The settings keep the form in which a person wrote the hint.
+    place.server("root_hints = [\"::ffff:192.0.2.77\"]\n");
     let on_zone = place.caller(&on("static.test", Level::Modify)).await;
     let all = place.caller(&zone_and_resolver()).await;
     let shown = rolls(KeyRole::Csk, FINISH);

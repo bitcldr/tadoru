@@ -4745,13 +4745,21 @@ stays valid. The log then has the line `a signed zone has two keys that its pare
 which one stays`, once after each start.
 
 If a server of the parent gives no answer, a person can say that the parent names the key that stays, and no
-other one. Look at the DS set of the parent before you say it. If the server can read a DS record of the key
-that goes, your word does not count against it. But the server cannot read each type of digest, such as SM3. For
-a type that it cannot read, your word holds until this step of the change ends, also for a DS record that comes
-later.
+other one. Look at the DS set at each server of the parent before you say it. The server does not take this word
+before the wait for the keys at the servers of the zone is over. If the new key stays, that wait also needs an answer
+from each server of the parent, because these servers name the servers of the zone. You cannot speak for them there.
+Make sure that this server can ask each of them.
 
-- Do not add a DS record with such a digest while the change runs. If you added one after you spoke for the parent,
-  choose again where the change goes. Your word is then void, and each wait starts again.
+While a server of the parent shows a DS record that is against your word, your word does not count, and the wait
+starts again. A DS record of the key that goes is against it. The server cannot read each type of digest, such as
+SM3. It goes by the tag of such a record:
+
+- If only the key that goes has that tag, the record is against your word. Take it out of the parent.
+- If both keys have that tag, your word says that the record is of the key that stays.
+
+If that server gives no answer later, your word counts again, also where the record is still there. So choose again
+where the change goes before you change the parent again, or if such a record comes. Your word is then void, and
+each wait starts again.
 
 The server does not sign with a clock that it cannot trust, for example right after a start. A save is
 then refused. An edit by hand of a signed zone waits, and the watcher takes it once the clock is good.

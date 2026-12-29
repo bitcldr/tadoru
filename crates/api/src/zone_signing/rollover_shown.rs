@@ -456,17 +456,17 @@ impl<'a> ParentKeys<'a> {
         let same_tag = match has_one_tag {
             true => {
                 " Both keys have the same tag. So a DS record in a digest type that this server cannot \
-                 compute can be of each of them, and your word says that it is of the key that stays. \
-                 Choose the goal again before you add such a record of the other key."
+                 compute can be of each of them, and your word says that it is of the key that stays."
             }
             false => "",
         };
         format!(
             "You chose to {choice}. Look at the DS records at each server of the parent first. You say \
              that the set which you looked at has the DS record `{ds}` of the key {stays} that stays, and \
-             none of the key {goes}. Your word holds for this whole step. If a server of the parent later \
-             shows a DS record that is against it, that record counts and your word does not.{same_tag}\
-             {on_servers}",
+             none of the key {goes}. Your word holds for this whole step. While a server of the parent \
+             shows a DS record that is against it, your word does not count. If that server is silent later, \
+             your word counts again. So choose the goal again before you change the parent again, or if such \
+             a record comes.{same_tag}{on_servers}",
             ds = self.staying,
             stays = self.staying.key_tag(),
             goes = self.leaving.key_tag(),

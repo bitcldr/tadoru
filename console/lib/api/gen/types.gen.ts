@@ -21308,7 +21308,7 @@ export type StartRolloverErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -21340,7 +21340,7 @@ export type StartRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on the signing of the zone
+     * The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on the signing of the zone. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -21392,7 +21392,7 @@ export type CancelRolloverErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -21424,7 +21424,7 @@ export type CancelRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again
+     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -21476,7 +21476,7 @@ export type ConfirmRolloverErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs, or it is no admin and the statement needs one (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs, or it is no admin and the statement needs one (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -21508,7 +21508,7 @@ export type ConfirmRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again
+     * The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -21560,7 +21560,7 @@ export type FinishRolloverErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs, or it is no admin and the key is a KSK or a CSK (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -21592,7 +21592,7 @@ export type FinishRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again
+     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**

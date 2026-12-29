@@ -10,6 +10,7 @@
 //! counts or not, because another answer would tell which servers are there.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -532,15 +533,14 @@ async fn answered_before<T>(
     asked: &Asked<T>,
     say: &SayRollover,
 ) -> Option<Response> {
-    let (caller, id, command) = (&asked.caller, &asked.id, &asked.command);
-    let (own, actor, by) = (command.clone(), caller.id.clone(), caller.by());
-    let (named, say) = (Some((command, asked.again)), say.clone());
-    let done = crate::zone_freeze::run_as(state, deadline, named, move |config| {
+    let (caller, id) = (&asked.caller, &asked.id);
+    let (own, actor, by) = (asked.command.clone(), caller.id.clone(), caller.by());
+    let say = say.clone();
+    let done = in_ledger(state, deadline, move |config| {
         let signing = config.zones().signing();
         signing.answer_about_rollover(&own, (&actor, &by), &say)
     });
-    let done = done.await;
-    match done {
+    match done.await {
         Ok(Ok(None)) => None,
         Ok(Ok(Some(answer))) => Some(told(state, asked, Verb::Confirm, Ok(answer))),
         Ok(Err(error)) => Some(told(state, asked, Verb::Confirm, Err(error))),
@@ -548,6 +548,34 @@ async fn answered_before<T>(
             refused_as(caller, id, Verb::Confirm, answer.status().as_str());
             Some(answer)
         }
+    }
+}
+
+/// Run `read`, which changes nothing, with a place among the changes that wait. One with no time left is a read
+/// that did not end, so no answer says that a change can still land.
+async fn in_ledger<T: Send + 'static>(
+    state: &ApiState,
+    deadline: tokio::time::Instant,
+    read: impl FnOnce(&config::ConfigManager) -> T + Send + 'static,
+) -> Result<T, Response> {
+    let Ok(place) = Arc::clone(&state.writing).try_acquire_owned() else {
+        return Err(crate::routes::too_many_changes().into_response());
+    };
+    let config = Arc::clone(&state.config);
+    let reading = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        read(&config)
+    });
+    match tokio::time::timeout_at(deadline, reading).await {
+        Ok(Ok(done)) => Ok(done),
+        Ok(Err(error)) => Err(Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "The signing was not read",
+            crate::problem::ended(&error).to_string(),
+        )
+        .into_response()),
+        Err(_) => Err(super::busy()),
     }
 }
 

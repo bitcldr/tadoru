@@ -676,3 +676,23 @@ async fn each_refusal_has_its_type() {
         "{servers:?}"
     );
 }
+
+/// The look for the answer of a repeat changes nothing. So where it runs out of time, the answer is the one of a
+/// read, and the person can send the request again.
+/// Break: it says that the change still runs.
+#[tokio::test]
+async fn a_late_look_for_an_answer_is_a_read() {
+    let (_dir, state, _manager, _) = crate::testing::served();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+    let (ends, end) = std::sync::mpsc::channel::<()>();
+    let late = in_ledger(&state, deadline, move |_| end.recv().is_ok()).await;
+    ends.send(()).unwrap();
+    let late = late.unwrap_err();
+    assert_eq!(late.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(late.headers()[header::RETRY_AFTER], "1");
+    let text = axum::body::to_bytes(late.into_body(), 1 << 16)
+        .await
+        .unwrap();
+    let text: Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(text["type"], "/problems/signing-busy");
+}

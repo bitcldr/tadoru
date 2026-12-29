@@ -135,7 +135,8 @@ impl SeenTargets {
         let hints = view.snapshot.server.root_hints().unwrap_or_default();
         Ok(Self {
             targets: seen,
-            hints: hints.to_vec(),
+            // The settings keep an address as a person wrote it, so an IPv4 one can be inside an IPv6 one.
+            hints: hints.iter().map(IpAddr::to_canonical).collect(),
             has_settings,
         })
     }
