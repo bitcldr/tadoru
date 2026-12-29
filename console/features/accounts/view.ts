@@ -211,6 +211,11 @@ function whatOf(change: AccountChangeRow): ChangeWhat {
       return { key: "accounts.action.groupUnmap", values: { name } }
     case "link-remove":
       return { key: "accounts.action.linkRemove", values: { name } }
+    case "link-add":
+      return { key: "accounts.action.linkAdd", values: { name } }
+    // The detail has each group that came with a "+" and each one that went with a "-".
+    case "provider-groups":
+      return { key: "accounts.action.providerGroups", values: { name, detail } }
     // The name is the one of the account. The detail holds the id of the group, a space and its name.
     case "member-add":
     case "member-remove":

@@ -38,6 +38,8 @@ test("each action of an account that the server can write has its words", () => 
   assert.equal(actionWords("group-map", t, "accounts"), "Mapped a group of the login provider")
   assert.equal(actionWords("group-unmap", t, "accounts"), "Took a group of the login provider out of the map")
   assert.equal(actionWords("link-remove", t, "accounts"), "Took a link to a login provider away")
+  assert.equal(actionWords("link-add", t, "accounts"), "Linked an account to a login provider")
+  assert.equal(actionWords("provider-groups", t, "accounts"), "A login changed the groups from the login provider")
 })
 
 // The API document gives no closed set for these two ledgers, so the words of the server stand here.

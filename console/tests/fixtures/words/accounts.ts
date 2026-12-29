@@ -253,6 +253,8 @@ export const ACCOUNTS_WORDS: readonly (readonly [string, string])[] = [
   ["accounts.action.groupMap", "Mapped a group of the login provider to the group {{name}}"],
   ["accounts.action.groupUnmap", "Took a group of the login provider out of the map to the group {{name}}"],
   ["accounts.action.linkRemove", "Took a link of {{name}} to a login provider away"],
+  ["accounts.action.linkAdd", "Linked {{name}} to a login provider"],
+  ["accounts.action.providerGroups", "A login changed the groups of {{name}} from the login provider: {{detail}}"],
   ["accounts.endedSessions", "Ended the sessions of {{name}}"],
   ["groups.title", "Groups"],
   [

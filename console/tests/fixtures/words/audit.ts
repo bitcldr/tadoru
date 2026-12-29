@@ -207,6 +207,8 @@ export const AUDIT_WORDS: readonly (readonly [string, string])[] = [
   ["audit.action.group-map", "Mapped a group of the login provider"],
   ["audit.action.group-unmap", "Took a group of the login provider out of the map"],
   ["audit.action.link-remove", "Took a link to a login provider away"],
+  ["audit.action.link-add", "Linked an account to a login provider"],
+  ["audit.action.provider-groups", "A login changed the groups from the login provider"],
   ["audit.action.unknown", "Unknown change of an account"],
   ["audit.action.login", "Logged in"],
   ["audit.action.logout", "Logged out"],

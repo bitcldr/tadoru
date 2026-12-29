@@ -530,6 +530,9 @@ has three columns:
   - "Mapped a group of the login provider to the group dns-team"
   - "Took a group of the login provider out of the map to the group dns-team"
   - "Took a link of bob to a login provider away"
+  - "Linked bob to a login provider"
+  - "A login changed the groups of bob from the login provider: +family -guests", with a "+" before each
+    group that came and a "-" before each one that went
   - "Changed the rights of bob"
   - "Changed bob in a way that this server does not know", for a change that a newer server wrote
     before you went back to this version

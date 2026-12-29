@@ -236,6 +236,14 @@ test("historyRows gives the words of each action", () => {
     key: "accounts.action.linkRemove",
     values: { name: "bob" },
   })
+  assert.deepEqual(what({ action: "link-add", detail: "https://login.example.org" }), {
+    key: "accounts.action.linkAdd",
+    values: { name: "bob" },
+  })
+  assert.deepEqual(what({ action: "provider-groups", detail: "+family -guests" }), {
+    key: "accounts.action.providerGroups",
+    values: { name: "bob", detail: "+family -guests" },
+  })
   assert.deepEqual(what({ action: "unknown" }), { key: "accounts.action.unknown", values: { name: "bob" } })
 })
 

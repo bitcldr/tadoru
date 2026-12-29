@@ -35,6 +35,8 @@ export const ACTIONS: Readonly<Record<AuditLedger, readonly string[]>> = {
     "group-map",
     "group-unmap",
     "link-remove",
+    "link-add",
+    "provider-groups",
     "unknown",
   ],
   sessions: ["login", "logout", "end-session", "login-guessed", "codes-guessed"],
