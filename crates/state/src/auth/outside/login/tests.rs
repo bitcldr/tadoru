@@ -764,22 +764,33 @@ fn a_login_that_meets_a_row_that_does_not_read_is_refused() {
         lost_it_all(&home, place);
     }
 
-    let home = Home::new();
-    let crew = home.group("crew", Role::Limited);
-    maps(&home, HOME, "crew", &crew);
-    home.sql("UPDATE account_groups SET role = 'newer' WHERE name = 'crew'");
-    let before = all(&home);
-    let old = Try {
-        before: Some(home.store.answers_before()),
-        ..of("new", &[&home.family])
-    };
-    let refused = of("new", &["crew"]).finish(&home.store, "s-1").unwrap();
-    assert!(matches!(refused, OutsideLoggedIn::Unread(_)), "{refused:?}");
-    assert_eq!(
-        old.finish(&home.store, "s-1").unwrap(),
-        OutsideLoggedIn::Crossed
-    );
-    assert_eq!(all(&home), before);
+    for step in [
+        "UPDATE account_groups SET role = 'newer' WHERE name = 'crew'",
+        "UPDATE group_map SET remote = CAST(x'ff' AS TEXT) WHERE remote = 'other'",
+    ] {
+        let home = Home::new();
+        let crew = home.group("crew", Role::Limited);
+        maps(&home, HOME, "crew", &crew);
+        maps(&home, HOME, "other", &crew);
+        home.sql(step);
+        let before = all(&home);
+        let old = Try {
+            before: Some(home.store.answers_before()),
+            ..of("new", &[&home.family])
+        };
+        let refused = of("new", &["crew"]).finish(&home.store, "s-1").unwrap();
+        assert!(
+            matches!(refused, OutsideLoggedIn::Unread(_)),
+            "{step}: {refused:?}"
+        );
+        home.sql("UPDATE group_map SET remote = 'other' WHERE remote = CAST(x'ff' AS TEXT)");
+        assert_eq!(
+            old.finish(&home.store, "s-1").unwrap(),
+            OutsideLoggedIn::Crossed
+        );
+        home.sql(step);
+        assert_eq!(all(&home), before, "{step}");
+    }
 }
 
 /// A write that the store does not take in the middle of a good login refuses it too, where the store takes the refusal.
@@ -816,6 +827,50 @@ fn a_login_that_the_store_does_not_take_is_refused_where_it_can_be() {
     assert_eq!(all(&home), before);
 }
 
+/// A full disk takes the whole transaction back and not one statement alone. Where the refusal still fits, it is written
+/// after that, and the caller learns the cause. A new person leaves nothing. Break: give the error and try no refusal.
+#[test]
+fn a_login_that_fills_the_disk_is_still_refused() {
+    let home = Home::new();
+    with_a_session(&home);
+    // A session with texts of this length takes most of a page. So after this one, the next one needs a new page.
+    let long = "s".repeat(1_000);
+    home.session(&long, &home.root, None);
+    let mut connection = home.store.locked();
+    // The wall of the part takes no pragma.
+    connection
+        .authorizer(None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>)
+        .unwrap();
+    let pages: i64 = connection
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    let bound: i64 = connection
+        .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    drop(connection);
+    assert_eq!(bound, pages);
+
+    let long = "t".repeat(1_000);
+    let before = all(&home);
+    let new = of("new", &[&home.family]).finish(&home.store, &long);
+    assert!(matches!(new, Err(StoreError::Failed { .. })), "{new:?}");
+    assert_eq!(all(&home), before);
+    let refused = of("link", &[&home.family])
+        .finish(&home.store, &long)
+        .unwrap();
+    let OutsideLoggedIn::Unread(cause) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(cause.contains("full"), "{cause}");
+    home.sql(&format!(
+        "DELETE FROM sessions WHERE account = '{}'",
+        home.root.id
+    ));
+    lost_it_all(&home, "a full disk");
+}
+
 /// A name or a name to show that is longer than a row of the history takes, as a restore can bring, stops no refusal and
 /// no login. The row has the start of it, cut at a character. Break: give the name to the row as it is.
 #[test]
@@ -849,7 +904,7 @@ fn a_long_name_stops_no_refusal() {
 
 /// A refusal of a person with no account counts for an older answer that comes after it, so that answer makes no account.
 /// The same for a link that went since. Another person at the same time comes in, and so does the person with a login that
-/// asks after the refusal. Break: keep no number of a person who has no link.
+/// asks after the refusal. Breaks: keep no number of a person who has no link, or trust a new link where the memory is full.
 #[test]
 fn a_refused_person_gets_no_account_from_an_older_answer() {
     let home = Home::new();
@@ -897,6 +952,21 @@ fn a_refused_person_gets_no_account_from_an_older_answer() {
     // A link that somebody makes again has no number yet.
     put_outside_identity(store, "link", &home.ada.id, HOME, None).unwrap();
     assert_eq!(old.finish(store, "a-3").unwrap(), OutsideLoggedIn::Crossed);
+
+    // The same where the memory lost the newer answer. A login that asks now comes in.
+    home.sql("DELETE FROM outside_identities WHERE id = 'link'");
+    put_outside_identity(store, "link", &home.ada.id, HOME, None).unwrap();
+    for _ in 0..KEPT {
+        let refused = of("somebody", &[]).finish(store, "s-1").unwrap();
+        assert_eq!(refused, OutsideLoggedIn::NoAccount);
+    }
+    let about = |(_, person): &(i64, Who)| *person == who(HOME, "link");
+    assert!(!store.answers.heard().kept.iter().any(about));
+    home.sql("UPDATE outside_identities SET answer = 0 WHERE id = 'link'");
+    let now = of("link", &["chiefs"]);
+    assert_eq!(old.finish(store, "a-4").unwrap(), OutsideLoggedIn::Crossed);
+    home.sql("UPDATE outside_identities SET answer = 0 WHERE id = 'link'");
+    now.done(store, "a-5");
 }
 
 /// The memory of the refusals has a bound. Past it, each person with no account whose login began before the oldest one
@@ -910,6 +980,7 @@ fn a_full_memory_of_refusals_lets_nobody_in() {
         before: Some(store.answers_before()),
         ..of(subject, &[&family])
     };
+    old("link").done(store, "a-0");
     let (bea, cid, ada) = (old("bea"), old("cid"), old("link"));
     let refuse = |subject| {
         let refused = of(subject, &[]).finish(store, "s-1").unwrap();

@@ -192,7 +192,7 @@ impl AuthStore {
     /// # Errors
     ///
     /// The errors of the store. Nothing is written then. For a known person that is so only where the store does not take
-    /// the refusal either.
+    /// the refusal either, not even in a write of its own.
     pub fn finish_outside_login(
         &self,
         login: &OutsideLogin<'_>,
@@ -210,20 +210,32 @@ impl AuthStore {
         let from = from.into();
         // Whether a session ended, which the cut of the log then has to know.
         let ended = Cell::new(false);
-        self.write(
+        let known = Cell::new(false);
+        let seen = (&ended, &known);
+        let written = self.write(
             |transaction| {
-                let last = LastWrite {
-                    transaction,
-                    answers: &self.answers,
-                    login,
-                    who: who(login.issuer, login.subject),
-                    now: clock(),
-                    ended: &ended,
-                };
-                last.run(session, &from)
+                LastWrite::new(transaction, &self.answers, login, clock(), seen).run(session, &from)
             },
             |_| ended.get(),
-        )
+        );
+        match written {
+            // A full disk takes the whole transaction back, and the refusal with it. The refusal alone is smaller, so it
+            // can still fit.
+            Err(error) if known.get() => {
+                let refused = self.write(
+                    |transaction| {
+                        LastWrite::new(transaction, &self.answers, login, clock(), seen)
+                            .refuse_after(&error)
+                    },
+                    |_| ended.get(),
+                );
+                match refused {
+                    Ok(Some(answer)) => Ok(answer),
+                    Ok(None) | Err(_) => Err(error),
+                }
+            }
+            written => written,
+        }
     }
 }
 
@@ -257,17 +269,38 @@ struct LastWrite<'a> {
     who: Who,
     now: UnixSeconds,
     ended: &'a Cell<bool>,
+    /// Whether the login is about a person who has a link here.
+    known: &'a Cell<bool>,
 }
 
 /// The lines of the map that the person comes by: the group of each line, with its name.
 type Lines = BTreeMap<i64, (String, String)>;
 
-impl LastWrite<'_> {
+impl<'a> LastWrite<'a> {
+    fn new(
+        transaction: &'a Transaction<'a>,
+        answers: &'a Answers,
+        login: &'a OutsideLogin<'a>,
+        now: UnixSeconds,
+        (ended, known): (&'a Cell<bool>, &'a Cell<bool>),
+    ) -> Self {
+        Self {
+            transaction,
+            answers,
+            login,
+            who: who(login.issuer, login.subject),
+            now,
+            ended,
+            known,
+        }
+    }
+
     fn run(&self, new: &NewSession<'_>, from: &LoginFrom) -> Result<OutsideLoggedIn, StoreError> {
         if !live::settings_hold(self.transaction, self.login.mark, self.login.issuer)? {
             return Ok(OutsideLoggedIn::SettingsChanged);
         }
         let person = self.person()?;
+        self.known.set(person.is_some());
         self.step("SAVEPOINT")?;
         let (answer, cause) = match self.judge(person.as_ref(), new, from) {
             Ok(Verdict::In(answer)) => {
@@ -298,6 +331,29 @@ impl LastWrite<'_> {
         }
     }
 
+    /// Refuse a known person in a write of its own, after `error` took the whole write of the login back. It reads the
+    /// settings and the link again, because another write can come between the two. None where the link is gone.
+    fn refuse_after(&self, error: &StoreError) -> Result<Option<OutsideLoggedIn>, StoreError> {
+        if !live::settings_hold(self.transaction, self.login.mark, self.login.issuer)? {
+            return Ok(Some(OutsideLoggedIn::SettingsChanged));
+        }
+        let Some(person) = self.person()? else {
+            return Ok(None);
+        };
+        let off =
+            "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND disabled_at IS NOT NULL)";
+        if self
+            .transaction
+            .query_row(off, [&person.account], |row| row.get(0))
+            .map_err(failed)?
+        {
+            self.answered(&person.link)?;
+            return Ok(Some(OutsideLoggedIn::AccountOff));
+        }
+        self.refuse(&person)?;
+        Ok(Some(OutsideLoggedIn::Unread(error.to_string())))
+    }
+
     fn step(&self, step: &str) -> Result<(), StoreError> {
         self.transaction
             .execute_batch(&format!("{step} {JUDGED}"))
@@ -313,6 +369,8 @@ impl LastWrite<'_> {
     ) -> Result<Verdict, StoreError> {
         let login = self.login;
         let crossed = match person {
+            // A link that somebody made again has no number yet, so what the memory lost can be about its person.
+            Some(person) if person.answer == 0 => self.answers.forgot(login.before),
             Some(person) => person.answer > login.before.0,
             None => self.answers.forgot(login.before),
         };
@@ -417,10 +475,14 @@ impl LastWrite<'_> {
             .query([SOURCE, self.login.issuer])
             .map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
-            let remote: String = row.get(1).map_err(failed)?;
+            let line: i64 = row.get(0).map_err(failed)?;
+            let unread = |error: rusqlite::Error| {
+                StoreError::unreadable("group_map", line.to_string(), error.to_string())
+            };
+            let remote: String = row.get(1).map_err(unread)?;
             if names.contains(remote.as_str()) {
-                let group = (row.get(2).map_err(failed)?, row.get(3).map_err(failed)?);
-                lines.insert(row.get(0).map_err(failed)?, group);
+                let group = (row.get(2).map_err(unread)?, row.get(3).map_err(unread)?);
+                lines.insert(line, group);
             }
         }
         Ok(lines)
