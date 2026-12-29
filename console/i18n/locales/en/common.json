@@ -53,7 +53,9 @@
     "notOpen": "The console cannot open yet",
     "notOpenHelp": "The server did not say what your account can do. The second factor is on. Click the button again.",
     "leaveTitle": "Leave without the recovery codes?",
-    "leaveText": "The second factor is on, and the server shows these codes only now."
+    "leaveText": "The second factor is on, and the server shows these codes only now.",
+    "unsureTitle": "Leave before you know if the second factor is on?",
+    "unsureText": "The second factor can be on after this. Keep the entry in your app until your next login."
   },
   "factor": {
     "title": "Second factor",

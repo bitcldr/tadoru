@@ -49,8 +49,9 @@ function withoutSecret(step: Step): Step {
   return step.kind === "unknown" ? { kind: "unknown", seed: null } : step
 }
 
-// Which step shows, and whether a request of it is on its way.
-export type Progress = { step: Step["kind"]; busy: boolean }
+// Which step shows, whether a request of it is on its way, and whether an earlier first code can have turned the
+// factor on.
+export type Progress = { step: Step["kind"]; busy: boolean; unsure: boolean }
 
 type FactorDrawerProps = {
   account: string
@@ -88,12 +89,12 @@ export function FactorSteps({ account, user, open, onProgress, onClose }: Factor
   const { mutateAsync: send, reset } = useMutation(factorTurnOn())
   const alive = useUnmountSignal()
   const seed = seedOf(step)
-  const { kind } = step
-  // Before the browser paints, so the page knows it with the step.
-  useLayoutEffect(() => onProgress?.({ step: kind, busy }), [onProgress, kind, busy])
   // A first code had an uncertain end, so the factor can be on, also where a read then says that it is off:
   // the server can still write it. No text may then tell the user to delete the entry in the app.
   const [unsure, setUnsure] = useState(false)
+  const { kind } = step
+  // Before the browser paints, so the page knows it with the step.
+  useLayoutEffect(() => onProgress?.({ step: kind, busy, unsure }), [onProgress, kind, busy, unsure])
   const warn = useCallback((key: string) => warned(t(key), undefined, undefined, LONG_TOAST_MS), [t])
   const saidEnded = useRef(false)
   const warnEnded = useCallback(() => {

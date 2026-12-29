@@ -254,6 +254,57 @@ test("Log out ends the session at once, and asks first while the recovery codes 
   assert.equal(document.body.innerHTML.includes(SECRET), false)
 })
 
+// Break: ask only at the recovery codes.
+test("Log out asks while the first code is on its way, and the codes then show in place of a logout", async () => {
+  const user = userEvent.setup()
+  let answer = () => undefined as void
+  const page = play("/settings/accounts/", SHUT, {
+    put: () => new Promise((done) => void (answer = () => done(page.turnOn()))),
+  })
+  await enrolls()
+  await toCodes(user)
+  await waitFor(() => assert.equal(callsTo(page.calls, "PUT", TOTP).length, 1))
+  await user.click(button("userMenu.logOut"))
+  await screen.findByRole("alertdialog", { name: words("mustEnroll.unsureTitle") })
+  assert.equal(screen.queryAllByText(words("mustEnroll.unsureText")).length, 1)
+  answer()
+  // The same question then speaks of the codes.
+  await screen.findByRole("alertdialog", { name: words("mustEnroll.leaveTitle") })
+  await user.click(button("feedback.cancel"))
+  await step("factor.codesStep")
+  assert.equal(field("factor.recoveryCodes").value, CODES.join("\n"))
+  assert.equal(callsTo(page.calls, "DELETE", "/api/session").length, 0)
+})
+
+test("a refusal that comes while the question is open keeps its words", async () => {
+  const user = userEvent.setup()
+  let answer = () => undefined as void
+  const wrong = () => problem(401, { type: "/problems/code-wrong", title: "That code is not right", setting: "code" })
+  play("/", SHUT, { put: () => new Promise((done) => void (answer = () => done(wrong()))) })
+  await enrolls()
+  await toCodes(user)
+  await user.click(button("userMenu.logOut"))
+  await screen.findByRole("alertdialog", { name: words("mustEnroll.unsureTitle") })
+  answer()
+  await waitFor(() => assert.equal(document.body.textContent?.includes(words("factor.refused.wrong")), true))
+  assert.equal(screen.queryAllByRole("alertdialog", { name: words("mustEnroll.unsureTitle") }).length, 1)
+})
+
+// Break: leave out what an earlier code can have done.
+test("Log out asks after a first code with an uncertain end, also at a new start", async () => {
+  const user = userEvent.setup()
+  const { calls } = play("/settings/accounts/", SHUT, { put: lost })
+  await enrolls()
+  await toCodes(user)
+  await waitFor(() => assert.equal(callsTo(calls, "GET", "/api/session").length, 1))
+  await waitFor(() => assert.equal(button("factor.turnOn").hasAttribute("disabled"), false))
+  await step("factor.scanStep")
+  assert.equal(session.get()?.mustEnroll, true)
+  await user.click(button("userMenu.logOut"))
+  await screen.findByRole("alertdialog", { name: words("mustEnroll.unsureTitle") })
+  assert.equal(callsTo(calls, "DELETE", "/api/session").length, 0)
+})
+
 test("a factor that another tab turned on opens the console, once this tab reads the session anew", async () => {
   const { server, settled } = play("/settings/accounts/")
   await enrolls()

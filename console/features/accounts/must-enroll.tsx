@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ContractLine } from "@/components/shell/contract-line"
@@ -12,9 +12,18 @@ import { readOwnRights } from "@/lib/api/session"
 import { warned } from "@/lib/feedback/toast"
 import * as store from "@/lib/session/store"
 
-const START: Progress = { step: "password", busy: false }
+const START: Progress = { step: "password", busy: false, unsure: false }
 // Leaving at the recovery codes loses them.
 const CODES_WORDS = { title: "mustEnroll.leaveTitle", text: "mustEnroll.leaveText" }
+// Leaving while nobody knows if the factor is on: the entry in the app can be the only way in.
+const UNSURE_WORDS = { title: "mustEnroll.unsureTitle", text: "mustEnroll.unsureText" }
+
+// What the page asks before "Log out", another address or a reload, or null.
+function leaveWords({ step, busy, unsure }: Progress) {
+  if (step === "codes") return CODES_WORDS
+  // Only the first step sends something that cannot turn the factor on.
+  return unsure || (busy && step !== "password") ? UNSURE_WORDS : null
+}
 
 // The server says that the session can open its page. It can say so while the user is not ready: a code is on
 // its way, the recovery codes show, or their loss does. The page stays until the user goes on.
@@ -45,14 +54,15 @@ function EnrollPage({ session, progress, setProgress }: EnrollPageProps) {
   const title = useRef<HTMLHeadingElement>(null)
   const [round, setRound] = useState(0)
   const isOpening = useRef(false)
-  useUnsaved(progress.step === "codes" ? 1 : 0, CODES_WORDS)
+  const words = leaveWords(progress)
+  useUnsaved(words === null ? 0 : 1, words ?? undefined)
   // The page can come in place of another one, so a screen reader starts at its title.
   useEffect(() => title.current?.focus(), [])
   // A page that goes leaves nothing for the next one.
   useEffect(() => () => setProgress(START), [setProgress])
 
   // The factor is on, and the user is done here. The console opens with the rights that the server gives now.
-  const open = useCallback(async () => {
+  async function open() {
     if (isOpening.current) return
     isOpening.current = true
     const found = store.get()?.mustEnroll ? await readOwnRights() : "read"
@@ -61,7 +71,7 @@ function EnrollPage({ session, progress, setProgress }: EnrollPageProps) {
     // If the server still asks, such as after an administrator took the new factor away, the steps start again.
     setRound((last) => last + 1)
     setProgress(START)
-  }, [setProgress, t])
+  }
 
   return (
     <div className="flex min-h-svh flex-col">

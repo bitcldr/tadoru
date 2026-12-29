@@ -72,7 +72,8 @@ export function UnsavedProvider({ children }: Readonly<{ children: React.ReactNo
     countRef.current = all.reduce((sum, { count: each }) => sum + each, 0)
     setCount(countRef.current)
     // The words of one form do not speak for another, so more than one gives the count alone.
-    setWords(all.length === 1 ? (all[0]?.words ?? null) : null)
+    // A question that is open keeps its words where its reason goes, such as with an answer of the server.
+    if (all.length > 0) setWords(all.length === 1 ? (all[0]?.words ?? null) : null)
   }, [])
 
   const leave = useCallback((go: () => void) => {
