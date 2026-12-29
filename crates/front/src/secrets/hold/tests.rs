@@ -424,6 +424,13 @@ fn the_timer_removes_a_stage_whose_clean_up_failed() {
         command: config::CommandId::new("unsubmitted").unwrap(),
         path: b,
     };
+    // The timer runs all the time and skips a tick while `prune.lock` is held, so it cannot remove
+    // the stage before the test looks.
+    let held = super::take_prune_lock(
+        &task.state_root(),
+        std::time::Instant::now() + Duration::from_secs(10),
+    );
+    assert!(held.is_ok(), "prune.lock was not taken");
     task.files.faults.fail(Step::SyncRoot, When::Before);
     task.files.faults.fail(Step::UnlinkRecord, When::Before);
     assert!(
@@ -434,6 +441,7 @@ fn the_timer_removes_a_stage_whose_clean_up_failed() {
     task.files.faults.clear();
     assert!(!task.stage_names().is_empty());
     assert!(!task.book.load().staging.kept());
+    drop(held);
     task.wait_until("the timer did not remove the stage", || {
         task.stage_names().is_empty()
     });
