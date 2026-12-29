@@ -2,14 +2,13 @@ import { useMutation } from "@tanstack/react-query"
 import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import { ProblemLines, StaleProblem } from "@/components/feedback/states"
+import { StaleProblem } from "@/components/feedback/states"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import { keyChangeStart } from "@/features/zones/reads"
 import {
   type HeldStart,
   nextStart,
-  type StartNotice,
   type StartOffer,
   startOffers,
   type StartContext,
@@ -17,7 +16,8 @@ import {
   startStep,
   startWords,
 } from "@/features/zones/signing/change-key"
-import { UnknownLines } from "@/features/zones/unknown-lines"
+import { KeyNoticeLines } from "@/features/zones/signing/key-notice"
+import type { KeyNotice } from "@/features/zones/signing/key-request"
 import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
@@ -113,7 +113,7 @@ function StartForm(props: StartFormProps) {
   const [shown, setShown] = useState(signing)
   if (open && shown !== signing) setShown(signing)
   const [last, setLast] = useState<StartSent | null>(held?.last ?? null)
-  const [notice, setNotice] = useState<StartNotice | null>(held?.notice ?? null)
+  const [notice, setNotice] = useState<KeyNotice | null>(held?.notice ?? null)
   // What the server says where the change started with no first version.
   const [partly, setPartly] = useState<string | null>(null)
   // A move of the focus to what the answer says, which the form asks for after it shows.
@@ -196,7 +196,7 @@ function StartForm(props: StartFormProps) {
   return (
     <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody>
-        <Notice id={`${id}-notice`} notice={notice} />
+        <KeyNoticeLines id={`${id}-notice`} notice={notice} again={t("zones.signing.changeKey.again")} />
         <div className="flex flex-col gap-2 text-sm">
           {lines.map((line) => (
             <p key={line.key}>{textOf(line, t)}</p>
@@ -235,30 +235,5 @@ function StartForm(props: StartFormProps) {
         </Button>
       </FormDrawerFooter>
     </form>
-  )
-}
-
-// What became of the last send, at the top of the form.
-function Notice({ id, notice }: { id: string; notice: StartNotice | null }) {
-  const { t } = useTranslation()
-  if (notice === null) return null
-  if (notice.kind === "unknown") {
-    return (
-      <div className="flex flex-col gap-2 text-sm">
-        <UnknownLines id={id} words={textOf(notice.phrase, t)} problem={notice.problem} />
-        <p>{t("zones.signing.changeKey.again")}</p>
-      </div>
-    )
-  }
-  return (
-    <div id={id} tabIndex={-1} role="alert" className="flex flex-col gap-2 text-sm outline-none">
-      {notice.kind === "line" ? <p className="text-crimson">{textOf(notice.phrase, t)}</p> : null}
-      {notice.kind === "problem" ? (
-        <>
-          {notice.first === null ? null : <p className="text-crimson">{textOf(notice.first, t)}</p>}
-          <ProblemLines problem={notice.problem} live={false} />
-        </>
-      ) : null}
-    </div>
   )
 }
