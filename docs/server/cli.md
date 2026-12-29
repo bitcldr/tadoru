@@ -1674,8 +1674,9 @@ While a key changes, `zone signing show` also prints how far the change is:
   order, and obey the condition of each step. In another order, resolvers can refuse the zone. Run the command again
   right before you change the parent zone.
 
-These lines come from the last look of the server, which is up to an hour old. If there is no look of now, the
-command prints no step. Do not change the parent zone then.
+These lines come from the last look of the server. The last line says when it ended. The command prints the steps
+only from a look that is 2 hours old at most. If there is no such look, it prints no step. Do not change the parent
+zone then.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its
