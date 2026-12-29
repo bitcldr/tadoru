@@ -845,7 +845,7 @@ fn the_document_declares_the_answers_of_the_guard() {
 }
 
 /// A body that sends its parts, then stalls or ends.
-struct Parts {
+pub(super) struct Parts {
     parts: std::collections::VecDeque<hyper::body::Bytes>,
     then_stall: bool,
 }
@@ -860,7 +860,7 @@ impl Parts {
     }
 
     /// A body that sends `length` bytes, then stalls.
-    fn trickle(length: usize) -> Self {
+    pub(super) fn trickle(length: usize) -> Self {
         Self {
             parts: [hyper::body::Bytes::from(vec![b' '; length])].into(),
             then_stall: true,
@@ -1130,7 +1130,7 @@ async fn the_budget_pays_for_the_room_of_the_buffer() {
         then_stall: false,
     };
     let deadline = tokio::time::Instant::now() + BODY_WAIT;
-    let (bytes, held) = read_whole(Body::new(parts), SMALL_BODY, None, &budget, deadline)
+    let (bytes, held) = read_whole(Body::new(parts), SMALL_BODY, None, &budget, deadline, false)
         .await
         .unwrap();
     assert_eq!(bytes.len(), 4097);
@@ -1160,9 +1160,16 @@ async fn a_declared_length_is_taken_whole_at_the_first_part() {
         then_stall: false,
     };
     let deadline = tokio::time::Instant::now() + BODY_WAIT;
-    let (bytes, held) = read_whole(Body::new(parts), SMALL_BODY, Some(5097), &budget, deadline)
-        .await
-        .unwrap();
+    let (bytes, held) = read_whole(
+        Body::new(parts),
+        SMALL_BODY,
+        Some(5097),
+        &budget,
+        deadline,
+        false,
+    )
+    .await
+    .unwrap();
     assert_eq!(bytes.len(), 5097);
     assert_eq!(bytes.capacity(), 5097);
     assert_eq!(OPEN_BUDGET - budget.available_permits(), 5097);
@@ -1458,9 +1465,10 @@ fn the_debug_report_and_the_key_import_alone_are_on_the_socket_alone() {
     );
 }
 
-/// The bodies of these rows alone go through the wiped path, because they hold a secret: the change of the PKCS #12
-/// file and its password, the write of a shared secret, the two new API tokens with their password, new recovery
-/// codes and the two steps of a second factor, at 16 KiB each. The removal of a second factor has 17 KiB, the `POST`
+/// The bodies of these rows alone go through the wiped path, because they hold a secret: the setup and the login, the
+/// secrets of the node and the shared ones, the change of the PKCS #12 file and its password, the accounts, the groups
+/// and the own password, the two new API tokens with their password, new recovery codes and the two steps of a second
+/// factor, at 16 KiB each. The removal of a second factor has 17 KiB, the `POST`
 /// of a TSIG key 4 KiB, and the import of a signing key 8 KiB. The change of the sign-in settings has 64 KiB: somebody
 /// can paste a secret of the provider into it. Break: set `wiped` on another row, or take it from one
 /// of these.
@@ -1474,15 +1482,28 @@ fn the_wiped_bodies_are_those_with_a_secret() {
     assert_eq!(
         wiped,
         [
+            (Method::POST, "/api/setup", SMALL_BODY),
+            (Method::POST, "/api/session", SMALL_BODY),
             (Method::PATCH, "/api/sign-in-settings", 64 * 1024),
             (
                 Method::POST,
                 "/api/zones/{id}/signing/keys/import",
                 config::KeyImport::MAX_OCTETS
             ),
+            (Method::PUT, "/api/node/secrets/{name}", SMALL_BODY),
             (Method::PUT, "/api/node/pkcs12", SMALL_BODY),
             (Method::PUT, "/api/secrets/{name}", SMALL_BODY),
             (Method::POST, "/api/tsig-keys", KEY_BODY),
+            (Method::POST, "/api/accounts", SMALL_BODY),
+            (Method::PATCH, "/api/accounts/{account}", SMALL_BODY),
+            (Method::POST, "/api/account-groups", SMALL_BODY),
+            (Method::PATCH, "/api/account-groups/{group}", SMALL_BODY),
+            (
+                Method::PUT,
+                "/api/account-groups/{group}/members/{account}",
+                SMALL_BODY
+            ),
+            (Method::PUT, "/api/accounts/{account}/password", SMALL_BODY),
             (Method::POST, "/api/tokens", SMALL_BODY),
             (Method::POST, "/api/accounts/{account}/tokens", SMALL_BODY),
             (
@@ -1502,64 +1523,112 @@ fn the_wiped_bodies_are_those_with_a_secret() {
 async fn wiped(
     parts: Parts,
     budget: &std::sync::Arc<tokio::sync::Semaphore>,
-) -> Result<(axum::body::Bytes, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
+) -> Result<(Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
     let deadline = tokio::time::Instant::now() + BODY_WAIT;
-    read_wiped(Body::new(parts), KEY_BODY, budget, deadline).await
+    let read = read_whole(Body::new(parts), KEY_BODY, None, budget, deadline, true);
+    let (mut bytes, held) = read.await?;
+    let room = bytes.capacity();
+    let taken = std::mem::take(&mut *bytes);
+    assert_eq!(taken.capacity(), room);
+    Ok((taken, held))
 }
 
-/// A body of one-byte parts, and one of exactly the limit, read whole into a buffer of the
-/// limit, which the budget paid for whole, and the bytes go back with the permit. Break: charge
-/// the length of the parts.
-#[tokio::test]
-async fn a_wiped_body_is_charged_its_limit_and_read_whole() {
-    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET));
-    let text = br#"{"name":"xfr.example.com","secret_text":"a phrase of the peer"}"#;
-    let parts = Parts {
-        parts: text
-            .iter()
-            .map(|byte| hyper::body::Bytes::from(vec![*byte]))
+/// A wiped buffer that cannot grow is refused at once and waits for no room, so a smaller body that fits gets its
+/// room meanwhile. Here 8 KiB are held, 12 KiB are free, and the growth asks for 16 KiB. Break: wait for the room of
+/// a growth.
+#[tokio::test(start_paused = true)]
+async fn a_growth_of_a_wiped_body_waits_for_no_room() {
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(20 * 1024));
+    let start = tokio::time::Instant::now();
+    let grows = {
+        let budget = std::sync::Arc::clone(&budget);
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + BODY_WAIT;
+            let parts = Body::new(numbered(&[8 * 1024, 1]));
+            read_whole(parts, SMALL_BODY, None, &budget, deadline, true)
+                .await
+                .map(|_| ())
+        })
+    };
+    // Past the growth of the first one, which would now wait in the queue of the budget.
+    tokio::task::yield_now().await;
+    let deadline = tokio::time::Instant::now() + BODY_WAIT;
+    let small = Body::new(numbered(&[4 * 1024]));
+    let small = read_whole(small, SMALL_BODY, None, &budget, deadline, true).await;
+    assert_eq!(small.map(|(bytes, _)| bytes.len()).ok(), Some(4 * 1024));
+    let refused = grows.await.unwrap().unwrap_err();
+    assert_eq!(refused.kind, "/problems/busy");
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    assert_eq!(budget.available_permits(), 20 * 1024);
+}
+
+/// Parts of these lengths, each byte the number of its part, so a copy that loses or moves one shows.
+fn numbered(lengths: &[usize]) -> Parts {
+    let parts = lengths.iter().zip(1u8..);
+    Parts {
+        parts: parts
+            .map(|(length, byte)| hyper::body::Bytes::from(vec![byte; *length]))
             .collect(),
         then_stall: false,
-    };
-    let (bytes, held) = wiped(parts, &budget).await.unwrap();
-    assert_eq!(bytes.as_ref(), text);
+    }
+}
+
+/// A wiped body that grows keeps each byte, and ends charged the room of its buffer, up to the limit of its row.
+#[tokio::test]
+async fn a_wiped_body_that_grows_is_read_whole_and_charged_its_room() {
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET));
+    let lengths = [1, 1, 3, 100, 1000, KEY_BODY - 1105];
+    let (bytes, held) = wiped(numbered(&lengths), &budget).await.unwrap();
+    let text: Vec<u8> = lengths
+        .iter()
+        .zip(1u8..)
+        .flat_map(|(length, byte)| vec![byte; *length])
+        .collect();
+    assert_eq!(bytes, text);
+    assert_eq!(bytes.capacity(), KEY_BODY);
     assert_eq!(PROTECTED_BUDGET - budget.available_permits(), KEY_BODY);
-    drop(bytes);
     drop(held);
-    assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
-    let parts = Parts {
-        parts: [
-            hyper::body::Bytes::from(vec![b' '; 4000]),
-            hyper::body::Bytes::from(vec![b' '; KEY_BODY - 4000]),
-        ]
-        .into(),
-        then_stall: false,
-    };
-    let (bytes, held) = wiped(parts, &budget).await.unwrap();
-    assert_eq!(bytes.len(), KEY_BODY);
-    drop((bytes, held));
     assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
 }
 
-/// The budget is taken whole before the first byte: a read that waits for its body already holds
-/// it, and gives it back when it is dropped. Break: take the budget at the first part.
-#[tokio::test]
-async fn a_wiped_read_holds_its_budget_from_the_start_and_gives_it_back_when_dropped() {
+/// While a wiped buffer grows, the old one and the new one are both there, so the budget holds the room of both: a
+/// growth from 1,000 to 2,000 bytes needs 3,000. A body with no secret needs 2,000. Break: grow a wiped buffer in
+/// place, or give its room back before the new one is charged.
+#[tokio::test(start_paused = true)]
+async fn a_wiped_body_is_charged_both_buffers_while_it_grows() {
+    for (room, wipe, fits) in [(3000, true, true), (2999, true, false), (2000, false, true)] {
+        let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(room));
+        let deadline = tokio::time::Instant::now() + BODY_WAIT;
+        let parts = Body::new(numbered(&[1000, 1]));
+        match read_whole(parts, KEY_BODY, None, &budget, deadline, wipe).await {
+            Ok((bytes, held)) => {
+                assert!(fits, "{room} {wipe}");
+                assert_eq!((bytes.len(), bytes.capacity()), (1001, 2000));
+                assert_eq!(room - budget.available_permits(), 2000);
+                drop(held);
+            }
+            Err(refused) => {
+                assert!(!fits, "{room} {wipe} {refused:?}");
+                assert_eq!(refused.kind, "/problems/busy");
+            }
+        }
+        assert_eq!(budget.available_permits(), room);
+    }
+}
+
+/// A wiped body takes nothing from the budget before its first byte, as each other body, so heads that send no body
+/// hold nothing of the open budget. Break: take the limit of the row before the read.
+#[tokio::test(start_paused = true)]
+async fn a_wiped_body_takes_nothing_before_its_first_byte() {
     let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(PROTECTED_BUDGET));
     let reading = {
         let budget = std::sync::Arc::clone(&budget);
         tokio::spawn(async move { wiped(Parts::stalled(), &budget).await.map(|_| ()) })
     };
-    for _ in 0..1000 {
-        if budget.available_permits() < PROTECTED_BUDGET {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(PROTECTED_BUDGET - budget.available_permits(), KEY_BODY);
-    reading.abort();
-    assert!(reading.await.unwrap_err().is_cancelled());
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
+    let refused = reading.await.unwrap().unwrap_err();
+    assert_eq!(refused.status, StatusCode::REQUEST_TIMEOUT.as_u16());
 }
 
 /// One byte past the limit is 413, streamed in parts with no length declared, and its budget goes
@@ -1580,17 +1649,15 @@ async fn a_wiped_body_past_its_limit_is_413() {
     assert_eq!(budget.available_permits(), PROTECTED_BUDGET);
 }
 
-/// A budget with less room than the limit holds the read for 5 seconds, then answers 503 `busy`,
-/// before a byte is read. Break: read before the budget is taken.
+/// A budget with no room for the first part holds the read for 5 seconds, then answers 503 `busy`.
 #[tokio::test(start_paused = true)]
 async fn a_wiped_body_with_no_budget_is_503() {
-    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(KEY_BODY - 1));
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     let start = tokio::time::Instant::now();
-    let refused = wiped(Parts::trickle(10), &budget).await.unwrap_err();
+    let refused = wiped(numbered(&[10]), &budget).await.unwrap_err();
     assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE.as_u16());
     assert_eq!(refused.kind, "/problems/busy");
     assert_eq!(start.elapsed(), BUDGET_WAIT);
-    assert_eq!(budget.available_permits(), KEY_BODY - 1);
 }
 
 /// A wiped body that stalls is 408 at its deadline, and its budget goes back.
@@ -1650,7 +1717,9 @@ async fn the_handler_reads_the_wiped_buffer_itself_and_its_charge_stays_with_a_c
     assert_eq!(answer.status(), StatusCode::OK);
     let said = axum::body::to_bytes(answer.into_body(), 64).await.unwrap();
     assert_eq!(said.as_ref(), b"1", "the handler read a copy");
-    assert_eq!(state.bodies.left().1, PROTECTED_BUDGET - KEY_BODY);
+    // No length is declared, so the buffer doubled as the parts came.
+    let room = text.len().next_power_of_two();
+    assert_eq!(state.bodies.left().1, PROTECTED_BUDGET - room);
     kept.lock().unwrap().take();
     assert_eq!(state.bodies.left(), (OPEN_BUDGET, PROTECTED_BUDGET));
 }

@@ -16,6 +16,8 @@ finding	b	crates/api/src/auth/reads.rs	read	a statement under cfg(test): let cou
 finding	b	crates/api/src/dry_run.rs	check_zone	a statement under cfg(test): if _try > 0
 finding	b	crates/api/src/dry_run.rs	check_zone	a statement under cfg(test): zone_tests::VIEW_READS.with
 finding	b	crates/api/src/guard.rs	body	a statement under cfg(test): if route.wiped
+finding	b	crates/api/src/guard.rs	from_request	a statement under cfg(test): if let
+finding	b	crates/api/src/guard.rs	from_request	a statement under cfg(test): let seen
 finding	b	crates/api/src/guard.rs	role	a statement under cfg(test): crate::dns_client::route::hooks::proving
 finding	b	crates/api/src/guard.rs	role	a statement under cfg(test): crate::list_upload::route::hooks::proving
 finding	b	crates/api/src/guard.rs	row	a statement under cfg(test): if template

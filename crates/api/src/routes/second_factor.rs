@@ -101,7 +101,7 @@ pub(super) async fn renew_recovery_codes(
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     bound: Option<axum::Extension<RequestBound>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Result<Response, Problem> {
     let caller = auth::writer(&state, &headers, whence.client, Needs::Own, now_seconds).await?;
     proof::session_alone(&caller)?;
@@ -220,7 +220,7 @@ pub(super) async fn take_factor(
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
     bound: Option<axum::Extension<RequestBound>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Result<Response, Problem> {
     let caller = auth::writer(&state, &headers, whence.client, Needs::Own, now_seconds).await?;
     proof::session_alone(&caller)?;

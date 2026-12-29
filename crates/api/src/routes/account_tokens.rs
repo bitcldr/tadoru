@@ -67,7 +67,7 @@ pub(super) async fn create_account_token(
     headers: HeaderMap,
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Response {
     // The right comes first, so a caller with no `admin` learns nothing of the account.
     let caller =

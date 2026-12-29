@@ -107,7 +107,7 @@ pub(crate) async fn import(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
     query: Result<Query<ImportQuery>, QueryRejection>,
-    body: Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Response {
     let deadline = tokio::time::Instant::now() + WRITE_TIMEOUT;
     let (door, local) = (door.map(|door| door.0), local.map(|local| local.0));

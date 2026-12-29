@@ -237,7 +237,7 @@ pub(super) async fn create_token(
     headers: HeaderMap,
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> axum::response::Response {
     // A token that acts as you can do no more than you can, so making one is
     // self-service rather than a configuration change. A viewer's token reads.

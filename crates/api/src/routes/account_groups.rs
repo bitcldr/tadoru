@@ -607,7 +607,7 @@ pub(super) async fn create_account_group(
     headers: HeaderMap,
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Response {
     let made = async {
         let caller =
@@ -693,7 +693,7 @@ pub(super) async fn patch_account_group(
     headers: HeaderMap,
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Response {
     let changed = async {
         let caller =
@@ -831,7 +831,7 @@ pub(super) async fn add_group_member(
     headers: HeaderMap,
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Response {
     let added = async {
         let caller =

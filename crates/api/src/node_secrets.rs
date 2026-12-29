@@ -608,7 +608,7 @@ pub(crate) async fn write_node_secret(
     Path(name): Path<String>,
     charge: Option<axum::Extension<Arc<Charge>>>,
     // Read after the credential is checked, so a stranger learns about their rights first.
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> axum::response::Response {
     let by = match changer(&state, &headers, local, client).await {
         Ok(by) => by,

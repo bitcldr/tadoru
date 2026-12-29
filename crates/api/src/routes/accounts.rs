@@ -99,7 +99,7 @@ pub(super) async fn create_account(
     // Optional, so the caller is authenticated before the body is read. A stranger
     // told that their content type is wrong has learned that the endpoint exists and
     // that nothing checked who they are first.
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> axum::response::Response {
     // Changing who exists is more than changing a setting, so it takes the role that
     // says so. An operator can point this server somewhere else; only an
@@ -257,7 +257,7 @@ pub(super) async fn patch_account(
     headers: HeaderMap,
     whence: Whence,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> axum::response::Response {
     let caller =
         match auth::writer(&state, &headers, whence.client, Needs::Admin, now_seconds).await {
@@ -927,7 +927,7 @@ pub(super) async fn set_password(
     whence: Whence,
     headers: HeaderMap,
     charge: Option<axum::Extension<Arc<Charge>>>,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> axum::response::Response {
     let caller = match auth::writer(&state, &headers, whence.client, Needs::Own, now_seconds).await
     {

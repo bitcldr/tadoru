@@ -866,17 +866,19 @@ where
         state: &S,
     ) -> Result<Self, Self::Rejection> {
         let headers = request.headers().clone();
-        let body =
-            <axum::body::Bytes as axum::extract::FromRequest<S>>::from_request(request, state)
-                .await
-                .map_err(|refused| {
-                    Problem::new(
-                        StatusCode::BAD_REQUEST,
-                        "unreadable-body",
-                        "The body could not be read",
-                        refused.body_text(),
-                    )
-                })?;
+        let crate::guard::SecretBytes(body) =
+            <crate::guard::SecretBytes as axum::extract::FromRequest<S>>::from_request(
+                request, state,
+            )
+            .await
+            .map_err(|refused| {
+                Problem::new(
+                    StatusCode::BAD_REQUEST,
+                    "unreadable-body",
+                    "The body could not be read",
+                    refused.body_text(),
+                )
+            })?;
         secret_json_of(&headers, &body).map(Self)
     }
 }

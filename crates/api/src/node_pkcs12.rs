@@ -107,7 +107,7 @@ pub(crate) async fn change_node_pkcs12(
     client: crate::guard::Client,
     charge: Option<axum::Extension<Arc<Charge>>>,
     // Read after the credential is checked, so a stranger learns about their rights first.
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> axum::response::Response {
     let caller = match changer(&state, &headers, local, client).await {
         Ok(caller) => caller,

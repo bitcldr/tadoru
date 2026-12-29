@@ -339,9 +339,9 @@ pub struct Route {
     pub socket_alone: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
     pub body: usize,
-    /// Whether the body holds a secret. The guard then takes the budget of the whole limit first,
-    /// reads the body into one buffer of that room that never grows, and hands it on wiped at the
-    /// drop of its last handle.
+    /// Whether the body holds a secret, such as a password or a code. The guard then wipes each buffer that it made
+    /// for the body: an outgrown one as the buffer grows, and the last one at the drop of its last handle. The
+    /// handler of such a row takes its body as [`SecretBytes`].
     pub wiped: bool,
     /// Whether a session alone calls the route: a person who then shows a proof. The guard refuses an API
     /// token before it reads the body, so nothing that a token sends is looked at.
@@ -555,7 +555,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/health", Needs::Open, false),
     read("/api/openapi.json", Needs::Open, false),
     read("/api/setup", Needs::Open, false),
-    change(
+    secret_change(
         Method::POST,
         "/api/setup",
         Needs::Open,
@@ -563,7 +563,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
-    change(
+    secret_change(
         Method::POST,
         "/api/session",
         Needs::Open,
@@ -1023,7 +1023,7 @@ pub const ROUTES: &[Route] = &[
     // The `DELETE` of a shared secret reads no body. Each other `DELETE` keeps a limit, and the
     // guard reads and drops what it sends.
     read("/api/node/secrets", Needs::modify(Section::Node), true),
-    change(
+    secret_change(
         Method::PUT,
         "/api/node/secrets/{name}",
         Needs::Admin,
@@ -1097,7 +1097,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Acts(ActAction::TransferIdentity),
     ),
-    change(
+    secret_change(
         Method::POST,
         "/api/accounts",
         Needs::Admin,
@@ -1105,7 +1105,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
-    change(
+    secret_change(
         Method::PATCH,
         "/api/accounts/{account}",
         Needs::Admin,
@@ -1121,7 +1121,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
-    change(
+    secret_change(
         Method::POST,
         "/api/account-groups",
         Needs::Admin,
@@ -1129,7 +1129,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
-    change(
+    secret_change(
         Method::PATCH,
         "/api/account-groups/{group}",
         Needs::Admin,
@@ -1145,7 +1145,7 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Accounts,
     ),
-    change(
+    secret_change(
         Method::PUT,
         "/api/account-groups/{group}/members/{account}",
         Needs::Admin,
@@ -1177,7 +1177,7 @@ pub const ROUTES: &[Route] = &[
         RIGHTS_BODY,
         Ledger::Accounts,
     ),
-    change(
+    secret_change(
         Method::PUT,
         "/api/accounts/{account}/password",
         Needs::Own,
@@ -1739,16 +1739,15 @@ pub async fn body(
         None
     };
     let (mut parts, body) = request.into_parts();
-    let read = if route.wiped {
-        read_wiped(body, route.body, budget, deadline).await
-    } else {
-        read_whole(body, route.body, declared, budget, deadline)
-            .await
-            .map(|(bytes, held)| (axum::body::Bytes::from(bytes), held))
-    };
-    let (bytes, held) = match read {
+    let read = read_whole(body, route.body, declared, budget, deadline, route.wiped);
+    let (mut buffer, held) = match read.await {
         Ok(read) => read,
         Err(problem) => return problem.into_response(),
+    };
+    let bytes = if route.wiped {
+        axum::body::Bytes::from_owner(Wiped(buffer))
+    } else {
+        axum::body::Bytes::from(std::mem::take(&mut *buffer))
     };
     // Where the buffer of a wiped body is, for the test that the handler reads it in place.
     #[cfg(test)]
@@ -1777,16 +1776,32 @@ pub async fn body(
 /// Read `body` whole, at most `limit` bytes, by `deadline`, taking the bytes of each part from
 /// `budget` before it is kept, and the `declared` length whole at the first part. The bytes come
 /// back with the permit.
+///
+/// With `wipe`, the body holds a secret, so no memory that held a part of it is freed as it is. The buffer does not
+/// grow in place, which can leave the old room behind: the read copies it to a new one, and the old one is wiped as
+/// it drops. While both are there, the budget holds the room of both. So a body with no declared length, the one kind
+/// that grows, needs more room from the budget for a moment than a body with no secret does, and where that room is
+/// not there at once, it answers 503 and does not wait. Where the read fails or
+/// is dropped, the buffer is wiped as it drops, and the permit goes back with it. The parts that hyper reads into are
+/// its own, and are not wiped.
 async fn read_whole(
     mut body: axum::body::Body,
     limit: usize,
     declared: Option<usize>,
     budget: &std::sync::Arc<tokio::sync::Semaphore>,
     deadline: tokio::time::Instant,
-) -> Result<(Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
+    wipe: bool,
+) -> Result<
+    (
+        zeroize::Zeroizing<Vec<u8>>,
+        Option<tokio::sync::OwnedSemaphorePermit>,
+    ),
+    Problem,
+> {
     use http_body_util::BodyExt;
-    let mut bytes: Vec<u8> = Vec::new();
+    // Declared before the buffer, so it drops after it: no room goes back while its buffer is there.
     let mut held: Option<tokio::sync::OwnedSemaphorePermit> = None;
+    let mut bytes = zeroize::Zeroizing::new(Vec::<u8>::new());
     loop {
         let frame = match tokio::time::timeout_at(deadline, body.frame()).await {
             Err(_) => return Err(too_slow()),
@@ -1821,82 +1836,45 @@ async fn read_whole(
                 _ => needed.max(2 * bytes.capacity()),
             }
             .min(limit);
+            // A buffer that is wiped is copied to the new room, so the budget holds both until the old one is gone.
+            let more = if wipe { room } else { room - bytes.capacity() };
             // Every limit is far below `u32::MAX`, so this never saturates.
-            let wanted = u32::try_from(room - bytes.capacity()).unwrap_or(u32::MAX);
-            let waiting = deadline.min(tokio::time::Instant::now() + BUDGET_WAIT);
-            let Ok(Ok(taken)) = tokio::time::timeout_at(
-                waiting,
-                std::sync::Arc::clone(budget).acquire_many_owned(wanted),
-            )
-            .await
-            else {
+            let wanted = u32::try_from(more).unwrap_or(u32::MAX);
+            let room_of = std::sync::Arc::clone(budget);
+            let taken = if wipe && bytes.capacity() > 0 {
+                // A wiped buffer that grows asks for both rooms. It does not wait for them: the budget serves its
+                // waiters in their order, so this wait would stand before each smaller body that fits.
+                room_of.try_acquire_many_owned(wanted).ok()
+            } else {
+                let waiting = deadline.min(tokio::time::Instant::now() + BUDGET_WAIT);
+                let taking = room_of.acquire_many_owned(wanted);
+                tokio::time::timeout_at(waiting, taking)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+            };
+            let Some(taken) = taken else {
                 // A wait for room that runs out is the server's, not the link's, so it is 503
                 // even where it reaches the deadline of the body.
                 return Err(busy());
             };
-            match held.as_mut() {
-                Some(held) => held.merge(taken),
-                None => held = Some(taken),
+            if wipe {
+                let mut grown = zeroize::Zeroizing::new(Vec::with_capacity(room));
+                grown.extend_from_slice(&bytes);
+                // The old buffer drops here, wiped, and only then does its room go back.
+                bytes = grown;
+                held = Some(taken);
+            } else {
+                match held.as_mut() {
+                    Some(held) => held.merge(taken),
+                    None => held = Some(taken),
+                }
+                let kept = bytes.len();
+                bytes.reserve_exact(room - kept);
             }
-            bytes.reserve_exact(room - bytes.len());
         }
         bytes.extend_from_slice(&data);
     }
-}
-
-/// Read the body of a row whose body holds a secret, at most `limit` bytes, by `deadline`.
-///
-/// The budget of the whole limit is taken first, before any allocation, and the buffer is made at
-/// that room once and never grows. So no growth frees a copy of a part unwiped, and the memory that
-/// the buffer holds is charged whole from its making. Where the read fails or is dropped, the
-/// buffer is wiped as it drops, and the permit goes back with it. The body that the read gives owns
-/// the buffer, which is wiped when its last handle drops. The parts that hyper reads into are its
-/// own, and are not wiped.
-async fn read_wiped(
-    mut body: axum::body::Body,
-    limit: usize,
-    budget: &std::sync::Arc<tokio::sync::Semaphore>,
-    deadline: tokio::time::Instant,
-) -> Result<(axum::body::Bytes, Option<tokio::sync::OwnedSemaphorePermit>), Problem> {
-    use http_body_util::BodyExt;
-    // Every limit of a wiped row is far below `u32::MAX`.
-    let wanted = u32::try_from(limit).unwrap_or(u32::MAX);
-    let waiting = deadline.min(tokio::time::Instant::now() + BUDGET_WAIT);
-    let Ok(Ok(held)) = tokio::time::timeout_at(
-        waiting,
-        std::sync::Arc::clone(budget).acquire_many_owned(wanted),
-    )
-    .await
-    else {
-        return Err(busy());
-    };
-    let mut bytes = zeroize::Zeroizing::new(Vec::with_capacity(limit));
-    let reserved = bytes.capacity();
-    loop {
-        let frame = match tokio::time::timeout_at(deadline, body.frame()).await {
-            Err(_) => return Err(too_slow()),
-            Ok(None) => break,
-            Ok(Some(Err(_))) => {
-                return Err(Problem::bad_request(
-                    "the body of the request could not be read",
-                ));
-            }
-            Ok(Some(Ok(frame))) => frame,
-        };
-        let Ok(data) = frame.into_data() else {
-            continue;
-        };
-        if bytes.len() + data.len() > limit {
-            return Err(too_large(limit));
-        }
-        bytes.extend_from_slice(&data);
-    }
-    debug_assert_eq!(
-        bytes.capacity(),
-        reserved,
-        "the buffer of a wiped body grew"
-    );
-    Ok((axum::body::Bytes::from_owner(Wiped(bytes)), Some(held)))
 }
 
 /// A buffer that the last handle of a body owns, wiped at its drop.
@@ -1907,6 +1885,41 @@ impl AsRef<[u8]> for Wiped {
         &self.0
     }
 }
+
+/// The body of a row whose body holds a secret ([`Route::wiped`]): the buffer of the guard itself, not a copy of it.
+/// Each handler of such a row takes its body in this type, and a test holds the rows to that.
+pub(crate) struct SecretBytes(pub(crate) axum::body::Bytes);
+
+impl<S: Send + Sync> axum::extract::FromRequest<S> for SecretBytes {
+    type Rejection = axum::extract::rejection::BytesRejection;
+
+    async fn from_request(
+        request: axum::extract::Request,
+        state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        #[cfg(test)]
+        let seen = (
+            request.extensions().get::<WipedAt>().copied(),
+            request.extensions().get::<Handed>().cloned(),
+        );
+        let bytes = axum::body::Bytes::from_request(request, state).await?;
+        #[cfg(test)]
+        if let (at, Some(Handed(handed))) = seen {
+            let own = at.is_some_and(|at| at.0 == bytes.as_ptr() as usize);
+            handed
+                .lock()
+                .unwrap_or_else(|held| held.into_inner())
+                .push(own);
+        }
+        Ok(Self(bytes))
+    }
+}
+
+/// What a test puts on a request to learn what its handler got: for each body that it took, whether that was the
+/// buffer of the guard.
+#[cfg(test)]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Handed(pub(crate) std::sync::Arc<std::sync::Mutex<Vec<bool>>>);
 
 /// The address of the buffer of a wiped body, which the guard puts on the request in a test.
 #[cfg(test)]
@@ -2271,3 +2284,8 @@ mod person_tests;
 #[path = "guard/groups_tests.rs"]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod groups_tests;
+
+#[cfg(test)]
+#[path = "guard/wiped_tests.rs"]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod wiped_tests;
