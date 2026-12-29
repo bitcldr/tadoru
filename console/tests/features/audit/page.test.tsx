@@ -395,12 +395,16 @@ const SAW = [
 const RISK = "Validating clients refuse the zone while the parent or a cache has a DS record of it."
 
 // Opens the panel of an override whose entry has these fields.
-async function openOverride(fields: { shown?: string; said?: string }, parts: Partial<AuditRow> = {}) {
+async function openOverride(
+  fields: { shown?: string; said?: string },
+  parts: Partial<AuditRow> = {},
+  opener: string | RegExp = /Stopped the signing/,
+) {
   const row = auditRow({ row: "c-1", ledger: "overrides", action: "leave", object: "example.org", ...parts })
   playServer({ list: () => json({ rows: [row] }), entry: () => json({ ...row, ...fields }) })
   open()
-  await userEvent.setup().click(within(await findTable()).getByRole("button", { name: /Stopped the signing/ }))
-  const panel = await screen.findByRole("dialog", { name: words("audit.action.leave") })
+  await userEvent.setup().click(within(await findTable()).getByRole("button", { name: opener }))
+  const panel = await screen.findByRole("dialog", { name: words(`audit.action.${row.action}`) })
   await waitFor(() => assert.equal(panel.querySelectorAll('[data-slot="skeleton"]').length, 0))
   return panel
 }
@@ -433,6 +437,21 @@ test("an override with one of the two texts, an empty one or none shows no headi
   ] as const) {
     const panel = await openOverride(fields)
     assert.deepEqual(headingsOf(panel), titles)
+    cleanup()
+  }
+})
+
+test("the row of a key change says what the person stated, and no other row does", async () => {
+  for (const [action, heading] of [
+    ["finish", "What the person stated"],
+    ["cancel-rollover", "What the person stated"],
+    ["state-server", "What the person stated"],
+    ["state-parent", "What the person stated"],
+    ["serve", "What the server said"],
+    ["resume", "What the server said"],
+  ] as const) {
+    const panel = await openOverride({ said: RISK }, { action }, new RegExp(words(`audit.action.${action}`)))
+    assert.deepEqual(headingsOf(panel), [heading], action)
     cleanup()
   }
 })

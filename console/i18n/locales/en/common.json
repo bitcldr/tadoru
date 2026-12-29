@@ -2444,6 +2444,7 @@
       "refused": "The server did not make this change, so no value changed.",
       "shown": "What the person saw",
       "said": "What the server said",
+      "stated": "What the person stated",
       "actions": "Filter by this row",
       "byWho": "Show only rows with the recorded name {{who}}",
       "byAction": "Show only this action: {{action}}",

@@ -85,12 +85,13 @@ each setting with its value before and after:
 - A very large change, and a row of an older Tadoru server, show the names of what changed, or only the words
   of the server.
 
-An override of signing has two more parts:
+An override of signing, and a choice or a statement in the change of a key, has two more parts:
 
 - "What the person saw": what the server knew about the name when the person decided. Each fact has its own line,
   such as the state of the zone and its DS records.
 - "What the server said": the risk that the server named for the way that the person took, or what it asked
-  the person to make sure of first.
+  the person to make sure of first. For the change of a key, this part is "What the person stated", and it says
+  what the person chose or stated.
 
 Both are the words of the server at that time, so they do not change later. If the result is "Not known if it was
 done", they still say what the person read before.

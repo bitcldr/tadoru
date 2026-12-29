@@ -96,7 +96,7 @@ function RowBody({ row, names, admin }: { row: AuditRow; names: Names; admin: bo
         <Part title={t("revisions.panel.changes")}>{changes}</Part>
       )}
       <ServerText title={t("audit.panel.shown")} text={read.data?.shown} />
-      <ServerText title={t("audit.panel.said")} text={read.data?.said} />
+      <ServerText title={t(`audit.panel.${saidTitle(now)}`)} text={read.data?.said} />
       {summary ? (
         <Part title={t("revisions.panel.serverWords")}>
           <p className="text-muted-foreground wrap-anywhere">{summary}</p>
@@ -105,6 +105,10 @@ function RowBody({ row, names, admin }: { row: AuditRow; names: Names; admin: bo
     </>
   )
 }
+
+// In the change of a key, the text says what the person chose or stated.
+const STATED: ReadonlySet<string> = new Set(["finish", "cancel-rollover", "state-server", "state-parent"])
+const saidTitle = ({ ledger, action }: AuditRow) => (ledger === "overrides" && STATED.has(action) ? "stated" : "said")
 
 function Part({ title, children }: { title: string; children: ReactNode }) {
   return (
