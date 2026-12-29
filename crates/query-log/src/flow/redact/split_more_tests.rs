@@ -17,6 +17,7 @@ use super::split_tests::{
 };
 use crate::Column;
 use crate::durable::Tree;
+use crate::durable::images::Image;
 use crate::flow::testing::{HOUR, NOW, Run, free, send, step_shown, taken};
 use crate::frame::{Body, Split};
 use crate::rollup::Runs;
@@ -48,13 +49,19 @@ pub(super) fn put_job(run: &Run, job: &crate::frame::Job) {
     std::fs::write(run.telemetry().join(super::JOB_FILE), bytes).unwrap();
 }
 
-/// R-1. Each crash image from the roll of the reserve to its write into the job, then a start: no number
-/// of a segment is on two files, the open segment of the start is past each reserved number, and
-/// the job ends with each row once. An image that a start cannot tell from one before it runs no
-/// start. Break: the job names the reserve before the roll, and the turn that writes the parts does
-/// not check it.
-#[test]
-fn a_cut_in_the_reserve_leaves_no_number_twice() {
+/// A record of a job across a reserve or a write of parts.
+pub(super) struct Cuts {
+    /// The ids of the rows of before the job.
+    pub(super) before: BTreeSet<u64>,
+    /// The line of the boundary of the job.
+    pub(super) line: u64,
+    /// The images, each one once.
+    pub(super) images: Vec<Image>,
+}
+
+/// The images from the roll of the reserve to its write into the job. An image that a start cannot
+/// tell from one before it is not among them.
+fn cuts_in_the_reserve() -> Cuts {
     let run = started(&gaps_and_rows());
     let before = written_ids(&walk(&run, Column::Name, u64::MAX));
     let from = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
@@ -62,65 +69,87 @@ fn a_cut_in_the_reserve_leaves_no_number_twice() {
         let (recorder, from) = (Arc::clone(&run.recorder), Arc::clone(&from));
         move || from.store(recorder.mark(), Ordering::Release)
     });
-    let (ticket, _) = reserved(&run, Column::Name, false);
+    let (ticket, job) = reserved(&run, Column::Name, false);
     until_parts(&run, 2, 5_000);
     until_done(&run, ticket);
     let from = from.load(Ordering::Acquire);
-    let mut images = 0;
+    let mut all = 0;
+    let mut images = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut past_record = false;
-    run.recorder.each_image(from, &mut |image| {
-        if past_record {
-            return;
-        }
-        let job = image
-            .file(&format!("telemetry/{}", super::JOB_FILE))
-            .map(super::job_of);
-        if let Some(super::Found::Job(job)) = &job
-            && !job.split.is_empty()
-        {
-            past_record = true;
-        }
-        images += 1;
-        if !seen.insert(image.as_a_start_reads()) {
-            return;
-        }
-        let mut cut = Run::new();
-        image.write_to(cut.root.path()).unwrap();
-        attach_again(&mut cut);
-        cut.start(free());
-        cut.until_started();
-        open_gate(&cut);
-        let said = image.describe();
-        let open = cut.flow().snapshot().segment();
-        if let Some(super::Found::Job(job)) = &job {
-            for split in &job.split {
-                assert!(
-                    open.is_some_and(|open| open > split.last()),
-                    "{said}: {open:?} {split:?}"
-                );
+    run.recorder
+        .each_image_while(from, usize::MAX, &mut |image| {
+            let mut is_reserved = false;
+            let job = image
+                .file(&format!("telemetry/{}", super::JOB_FILE))
+                .map(super::job_of);
+            if let Some(super::Found::Job(job)) = &job
+                && !job.split.is_empty()
+            {
+                is_reserved = true;
             }
-        }
-        for hour in 0..8 {
-            if job_file(&cut).is_none() {
-                break;
+            all += 1;
+            if seen.insert(image.as_a_start_reads()) {
+                images.push(image.clone());
             }
-            send(&cut, 6_000 + hour, 1, cut.clock.wall_ms());
-            taken(&cut);
-            idle(&cut, 1);
+            !is_reserved
+        });
+    assert!(all > 3, "{all}");
+    Cuts {
+        before,
+        line: job.boundary.unwrap().line,
+        images,
+    }
+}
+
+/// A start on `image` of [`cuts_in_the_reserve`], to the end of its job.
+fn no_number_twice(cuts: &Cuts, image: &Image) {
+    let job = image
+        .file(&format!("telemetry/{}", super::JOB_FILE))
+        .map(super::job_of);
+    let mut cut = Run::new();
+    image.write_to(cut.root.path()).unwrap();
+    attach_again(&mut cut);
+    cut.start(free());
+    cut.until_started();
+    open_gate(&cut);
+    let said = image.describe();
+    let open = cut.flow().snapshot().segment();
+    if let Some(super::Found::Job(job)) = &job {
+        for split in &job.split {
+            assert!(
+                open.is_some_and(|open| open > split.last()),
+                "{said}: {open:?} {split:?}"
+            );
         }
-        until_no_job(&cut);
-        let after = walk(&cut, Column::Name, 0);
-        assert!(
-            after.heads.values().all(|files| *files == 1),
-            "{said}: {:?}",
-            after.heads
-        );
-        for id in &before {
-            assert_eq!(after.ids.get(id), Some(&1), "{said}: row {id}");
+    }
+    for hour in 0..8 {
+        if job_file(&cut).is_none() {
+            break;
         }
-    });
-    assert!(images > 3, "{images}");
+        send(&cut, 6_000 + hour, 1, cut.clock.wall_ms());
+        taken(&cut);
+        idle(&cut, 1);
+    }
+    until_no_job(&cut);
+    let after = walk(&cut, Column::Name, 0);
+    assert!(
+        after.heads.values().all(|files| *files == 1),
+        "{said}: {:?}",
+        after.heads
+    );
+    for id in &cuts.before {
+        assert_eq!(after.ids.get(id), Some(&1), "{said}: row {id}");
+    }
+}
+
+crate::shares::shares! {
+    /// R-1. Each crash image from the roll of the reserve to its write into the job, then a start: no
+    /// number of a segment is on two files, the open segment of the start is past each reserved
+    /// number, and the job ends with each row once. An image that a start cannot tell from one
+    /// before it runs no start. Break: the job names the reserve before the roll, and the turn that
+    /// writes the parts does not check it.
+    a_cut_in_the_reserve_leaves_no_number_twice: Cuts = cuts_in_the_reserve(), no_number_twice;
+    share_1 share_2 share_3 share_4 share_5 share_6 share_7 share_8
 }
 
 /// S-5. The hourly stats of the hour of the rows of the segment past the bound are the same
@@ -710,7 +739,7 @@ fn a_reserve_whose_head_waits_past_60_tries_ends_with_its_parts_below_the_open_s
     for second in 0..120 {
         send(&run, 7_000 + second, 1, run.clock.wall_ms());
         run.step(Duration::from_secs(1));
-        std::thread::sleep(Duration::from_millis(5));
+        settled(&run);
         assert_eq!(run.flow().health().redaction_stopped, None);
     }
     let path = path.lock().unwrap().clone();
@@ -719,7 +748,7 @@ fn a_reserve_whose_head_waits_past_60_tries_ends_with_its_parts_below_the_open_s
         send(&run, row, 1, run.clock.wall_ms());
         row += 1;
         run.step(Duration::from_secs(1));
-        std::thread::sleep(Duration::from_millis(2));
+        settled(&run);
         assert_eq!(run.flow().health().redaction_stopped, None);
     }
     let job = step_until_job(&run, "the reserve", |job| !job.split.is_empty());

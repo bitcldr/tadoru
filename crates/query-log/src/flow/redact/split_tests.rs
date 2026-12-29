@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use super::fault_tests::{attach_again, frames_under, job_file, step_until_job};
 use super::split_clear_tests::{Frame, segment};
+use super::split_more_tests::Cuts;
 use crate::durable::Tree;
+use crate::durable::images::Image;
 use crate::flow::testing::{HOUR, NOW, PATIENCE, Run, free, send, step_shown, taken, until};
 use crate::frame::{self, Body, GapCause, Job, MAX_ENTRIES};
 use crate::index::Carried;
@@ -552,14 +554,9 @@ pub(super) fn written_ids(walked: &Walked) -> BTreeSet<u64> {
     walked.ids.keys().copied().collect()
 }
 
-/// S-4. Each crash image of the turn that writes three parts and the first part, from the write
-/// of the places of the parts on, then a start on it, which goes on to the end of the job: each
-/// row of before is on the disk once, no id is twice, no name at or below the line is left, each
-/// number of a segment is on one file, the count is exact, and the catalog holds what retention
-/// holds. Breaks: the first part is renamed before the parts; the turn after a cut takes new
-/// places for the parts.
-#[test]
-fn a_cut_at_each_step_of_the_write_of_the_parts_goes_on_to_the_end() {
+/// The images of the turn that writes three parts and the first part, from the write of the places of
+/// the parts on. Images that differ in the bytes of a `.new` alone are one.
+fn cuts_in_the_parts() -> Cuts {
     let run = started(&single_rows(2 * MAX_ENTRIES + 10));
     let before = written_ids(&walk(&run, Column::Name, u64::MAX));
     let (ticket, job) = reserved(&run, Column::Name, false);
@@ -574,52 +571,82 @@ fn a_cut_at_each_step_of_the_write_of_the_parts_goes_on_to_the_end() {
     until_done(&run, ticket);
     let from = from.load(Ordering::Acquire);
     assert_ne!(from, usize::MAX);
-    let mut images = 0;
+    let mut images = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut past_cursor = false;
-    run.recorder.each_image(from, &mut |image| {
-        // The images up to the first one whose job no longer names the split: the write of the
-        // cursor ends the turn.
-        if past_cursor {
-            return;
-        }
-        let job = image.file(&format!("telemetry/{}", super::JOB_FILE)).map(super::job_of);
-        if !matches!(&job, Some(super::Found::Job(job)) if job.split.iter().any(|split| split.segment == 2)) {
-            past_cursor = true;
-        }
-        // A start deletes each `.new`, so the images of a `.new` in part written are one cut.
-        let key: Vec<_> = image
-            .tree()
-            .iter()
-            .filter(|(path, _)| path.starts_with("telemetry/log/") || path.contains("redaction"))
-            .map(|(path, entry)| {
-                let entry = (!path.ends_with(".new")).then(|| entry.clone());
-                (path.clone(), entry)
-            })
-            .collect();
-        if !seen.insert(key) {
-            return;
-        }
-        images += 1;
-        let mut cut = Run::new();
-        image.write_to(cut.root.path()).unwrap();
-        attach_again(&mut cut);
-        cut.start(free());
-        cut.until_started();
-        open_gate(&cut);
-        until_no_job(&cut);
-        let said = image.describe();
-        let after = walk(&cut, Column::Name, line);
-        for id in &before {
-            assert_eq!(after.ids.get(id), Some(&1), "{said}: row {id}");
-        }
-        assert!(after.ids.values().all(|files| *files == 1), "{said}: a row twice");
-        assert!(after.kept.is_empty(), "{said}: a name at or below the line");
-        assert!(after.heads.values().all(|files| *files == 1), "{said}: {:?}", after.heads);
-        assert_eq!(until_exact(&cut, Column::Name), walk(&cut, Column::Name, 0).carrying, "{said}");
-        assert_catalog_is_retention(&cut);
-    });
-    assert!(images > 3, "{images} images");
+    run.recorder
+        .each_image_while(from, usize::MAX, &mut |image| {
+            // The images up to the first one whose job no longer names the split: the write of the
+            // cursor ends the turn.
+            let job = image
+                .file(&format!("telemetry/{}", super::JOB_FILE))
+                .map(super::job_of);
+            let is_split = matches!(&job, Some(super::Found::Job(job)) if waits(job, 2));
+            // A start deletes each `.new`, so the images of a `.new` in part written are one cut.
+            let key: Vec<_> = image
+                .tree()
+                .iter()
+                .filter(|(path, _)| {
+                    path.starts_with("telemetry/log/") || path.contains("redaction")
+                })
+                .map(|(path, entry)| {
+                    let entry = (!path.ends_with(".new")).then(|| entry.clone());
+                    (path.clone(), entry)
+                })
+                .collect();
+            if seen.insert(key) {
+                images.push(image.clone());
+            }
+            is_split
+        });
+    assert!(images.len() > 3, "{} images", images.len());
+    Cuts {
+        before,
+        line,
+        images,
+    }
+}
+
+/// A start on `image` of [`cuts_in_the_parts`], to the end of its job.
+fn goes_on_to_the_end(cuts: &Cuts, image: &Image) {
+    let mut cut = Run::new();
+    image.write_to(cut.root.path()).unwrap();
+    attach_again(&mut cut);
+    cut.start(free());
+    cut.until_started();
+    open_gate(&cut);
+    until_no_job(&cut);
+    let said = image.describe();
+    let after = walk(&cut, Column::Name, cuts.line);
+    for id in &cuts.before {
+        assert_eq!(after.ids.get(id), Some(&1), "{said}: row {id}");
+    }
+    assert!(
+        after.ids.values().all(|files| *files == 1),
+        "{said}: a row twice"
+    );
+    assert!(after.kept.is_empty(), "{said}: a name at or below the line");
+    assert!(
+        after.heads.values().all(|files| *files == 1),
+        "{said}: {:?}",
+        after.heads
+    );
+    assert_eq!(
+        until_exact(&cut, Column::Name),
+        walk(&cut, Column::Name, 0).carrying,
+        "{said}"
+    );
+    assert_catalog_is_retention(&cut);
+}
+
+crate::shares::shares! {
+    /// S-4. Each crash image of the turn that writes three parts and the first part, from the write
+    /// of the places of the parts on, then a start on it, which goes on to the end of the job: each
+    /// row of before is on the disk once, no id is twice, no name at or below the line is left, each
+    /// number of a segment is on one file, the count is exact, and the catalog holds what retention
+    /// holds. Breaks: the first part is renamed before the parts; the turn after a cut takes new
+    /// places for the parts.
+    a_cut_at_each_step_of_the_write_of_the_parts_goes_on_to_the_end: Cuts = cuts_in_the_parts(), goes_on_to_the_end;
+    share_1 share_2
 }
 
 /// S-4b. A write of the second part fails once, after the rename of the first one, and the turn

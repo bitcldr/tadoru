@@ -787,18 +787,24 @@ fn a_failed_sync_of_a_new_counts_one_try() {
     assert!(job.cursor.is_some());
 }
 
-/// Each crash image of step 4, from the boundary to the end, then a start on it: the start goes
-/// on to the end of step 4, each segment up to the boundary is clear and whole, no `.new` is
-/// left, and the cursor counts each row once. Break: the start renames the `.new` it finds.
-#[test]
-fn a_cut_at_each_step_of_step_4_goes_on_from_the_job_file() {
+/// The record of a step 4.
+struct Step4 {
+    /// The segments of before the job.
+    before: BTreeMap<u64, (String, u64, u64)>,
+    size_bound: u64,
+    boundary: crate::frame::Boundary,
+    images: Vec<crate::durable::images::Image>,
+}
+
+/// The images of step 4, from the boundary to the end. Images with the same job file and the same files
+/// of the log are one.
+fn cuts_in_step_4() -> Step4 {
     // Two to four files up to the boundary, and the images from the write of the boundary on, so
     // that the images stay few. How the rows of three flushes fall into segments depends on the
     // frames that the writer makes of them, but each row is up to the boundary all the same.
     let run = with_flushes(free(), 3);
     let before = sealed(&run);
     assert!((1..=3).contains(&before.len()), "{before:?}");
-    let total = 3 * BATCH;
     let from = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
     run.flow().shared().redaction_hooks.after_boundary.set({
         let (recorder, from) = (Arc::clone(&run.recorder), Arc::clone(&from));
@@ -808,7 +814,7 @@ fn a_cut_at_each_step_of_step_4_goes_on_from_the_job_file() {
     let from = from.load(Ordering::Acquire);
     assert_ne!(from, usize::MAX);
     let boundary = job.boundary.unwrap();
-    let mut images = 0;
+    let mut images = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     run.recorder.each_image(from, &mut |image| {
         let Some(bytes) = image.file(&format!("telemetry/{}", super::JOB_FILE)) else {
@@ -829,39 +835,60 @@ fn a_cut_at_each_step_of_step_4_goes_on_from_the_job_file() {
             })
             .map(|(path, entry)| (path.clone(), entry.clone()))
             .collect();
-        if job.boundary.is_none() || !seen.insert(key) {
-            return;
+        if job.boundary.is_some() && seen.insert(key) {
+            images.push(image.clone());
         }
-        images += 1;
-        let mut cut = Run::new();
-        cut.size_bound = run.size_bound;
-        image.write_to(cut.root.path()).unwrap();
-        attach_again(&mut cut);
-        cut.start(free());
-        cut.until_started();
-        let at_cut = job;
-        let job = step_until_job(&cut, "the end of step 4", cleared);
-        let said = format!(
-            "{}: the job at the cut {at_cut:?}, at the end {job:?}, the segments {:?}",
-            image.describe(),
-            sealed(&cut)
-        );
-        assert_eq!(job.cursor.unwrap().name_rows, total, "{said}");
-        assert_eq!(
-            named_rows(&cut, boundary.segment, boundary.line),
-            0,
-            "{said}"
-        );
-        let after = sealed(&cut);
-        for (number, (path, rows, _)) in &before {
-            assert_eq!(
-                after.get(number).map(|known| known.1),
-                Some(*rows),
-                "{said}: {path}"
-            );
-        }
-        assert!(news(&cut).is_empty(), "{said}");
     });
-    assert!(images > 0);
     until("no stall", || stalled(&run).is_none());
+    Step4 {
+        before,
+        size_bound: run.size_bound,
+        boundary,
+        images,
+    }
+}
+
+/// A start on `image` of [`cuts_in_step_4`], to the end of its step 4.
+fn goes_on_from_the_job_file(cuts: &Step4, image: &crate::durable::images::Image) {
+    let mut cut = Run::new();
+    cut.size_bound = cuts.size_bound;
+    image.write_to(cut.root.path()).unwrap();
+    attach_again(&mut cut);
+    cut.start(free());
+    cut.until_started();
+    let bytes = image
+        .file(&format!("telemetry/{}", super::JOB_FILE))
+        .unwrap();
+    let super::Found::Job(at_cut) = super::job_of(bytes) else {
+        panic!("no job in {}", image.describe());
+    };
+    let job = step_until_job(&cut, "the end of step 4", cleared);
+    let said = format!(
+        "{}: the job at the cut {at_cut:?}, at the end {job:?}, the segments {:?}",
+        image.describe(),
+        sealed(&cut)
+    );
+    assert_eq!(job.cursor.unwrap().name_rows, 3 * BATCH, "{said}");
+    assert_eq!(
+        named_rows(&cut, cuts.boundary.segment, cuts.boundary.line),
+        0,
+        "{said}"
+    );
+    let after = sealed(&cut);
+    for (number, (path, rows, _)) in &cuts.before {
+        assert_eq!(
+            after.get(number).map(|known| known.1),
+            Some(*rows),
+            "{said}: {path}"
+        );
+    }
+    assert!(news(&cut).is_empty(), "{said}");
+}
+
+crate::shares::shares! {
+    /// Each crash image of step 4, from the boundary to the end, then a start on it: the start goes
+    /// on to the end of step 4, each segment up to the boundary is clear and whole, no `.new` is
+    /// left, and the cursor counts each row once. Break: the start renames the `.new` it finds.
+    a_cut_at_each_step_of_step_4_goes_on_from_the_job_file: Step4 = cuts_in_step_4(), goes_on_from_the_job_file;
+    share_1 share_2 share_3 share_4 share_5 share_6
 }

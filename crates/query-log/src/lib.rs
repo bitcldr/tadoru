@@ -191,6 +191,8 @@ pub use stats::{
 };
 pub mod faults;
 #[cfg(test)]
+mod shares;
+#[cfg(test)]
 mod target_tests;
 
 /// Outside the tests, and outside the feature `test-support` in a build with debug assertions, a

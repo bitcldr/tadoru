@@ -351,6 +351,19 @@ fn images_of_starts(
     then: &[Run],
     check: &mut dyn FnMut(&Image, &Tree, &Log, usize),
 ) -> usize {
+    record_of_a_start(setup, covered, first, &mut |image| {
+        start_again(image, covered, then, check);
+    })
+}
+
+/// Record the start `first` on the files that `setup` writes, and give `visit` each crash image that
+/// a start can tell from the ones before it. The count of all the images.
+fn record_of_a_start(
+    setup: impl FnOnce(&std::path::Path, &Tree),
+    covered: Option<crate::frame::Position>,
+    first: Run,
+    visit: &mut dyn FnMut(&Image),
+) -> usize {
     let root = tempfile::tempdir().unwrap();
     {
         let tree = Tree::make(root.path(), "telemetry", free()).unwrap();
@@ -364,18 +377,27 @@ fn images_of_starts(
     let mut seen = BTreeSet::new();
     recorder.each_image(from, &mut |image: &Image| {
         count += 1;
-        if !seen.insert(image.as_a_start_reads()) {
-            return;
-        }
-        let copy = tempfile::tempdir().unwrap();
-        image.write_to(copy.path()).unwrap();
-        for (n, run) in then.iter().enumerate() {
-            let tree = tree_for(copy.path(), *run);
-            let log = begin(&tree, run.now, covered);
-            check(image, &tree, &log, n);
+        if seen.insert(image.as_a_start_reads()) {
+            visit(image);
         }
     });
     count
+}
+
+/// The starts `then` on `image` in their order, with `check` after each of them.
+fn start_again(
+    image: &Image,
+    covered: Option<crate::frame::Position>,
+    then: &[Run],
+    check: &mut dyn FnMut(&Image, &Tree, &Log, usize),
+) {
+    let copy = tempfile::tempdir().unwrap();
+    image.write_to(copy.path()).unwrap();
+    for (n, run) in then.iter().enumerate() {
+        let tree = tree_for(copy.path(), *run);
+        let log = begin(&tree, run.now, covered);
+        check(image, &tree, &log, n);
+    }
 }
 
 /// The count of the gaps of `cause` in `tree`.
@@ -682,12 +704,17 @@ fn each_image_of_a_torn_tail_and_a_lost_seal_keeps_one_gap_of_each() {
     assert!(count > 10, "{count} images");
 }
 
-#[test]
-fn each_image_of_a_torn_tail_whose_gap_the_open_segment_refuses_keeps_the_tail_or_the_gap() {
-    let mut first = 0;
-    // The newest segment takes the appends again, but its index is full: it is sealed, the next
-    // one takes the gap of the torn tail of segment 1, and only then is 1 sealed again.
-    let count = images_of_starts(
+/// The images of a start.
+struct Starts {
+    images: Vec<Image>,
+}
+
+/// The images of a start that takes the appends of the newest segment again, but its index is full:
+/// it is sealed, the next one takes the gap of the torn tail of segment 1, and only then is 1 sealed
+/// again.
+fn a_refused_gap() -> Starts {
+    let mut images = Vec::new();
+    let count = record_of_a_start(
         |root, tree| {
             torn_segment(root, tree, DAY - 24 * HOUR);
             let mut newest = opened(tree, DAY, 2);
@@ -697,15 +724,27 @@ fn each_image_of_a_torn_tail_whose_gap_the_open_segment_refuses_keeps_the_tail_o
         },
         None,
         at(DAY + HOUR),
-        &[at(DAY + 2 * HOUR), at(DAY + 3 * HOUR)],
-        &mut |image, tree, _, n| {
-            assert_eq!(ids(tree), [1, 2, 3, 10].into(), "{n} {}", image.describe());
-            let last = DAY - 24 * HOUR + 2_000;
-            torn_once_or_twice(tree, last, &mut first, n, image);
-            no_gap_twice(tree, image);
-        },
+        &mut |image| images.push(image.clone()),
     );
     assert!(count > 10, "{count} images");
+    Starts { images }
+}
+
+/// Two starts on `image` of [`a_refused_gap`].
+fn keeps_the_tail_or_the_gap(_: &Starts, image: &Image) {
+    let mut first = 0;
+    let then = [at(DAY + 2 * HOUR), at(DAY + 3 * HOUR)];
+    start_again(image, None, &then, &mut |image, tree, _, n| {
+        assert_eq!(ids(tree), [1, 2, 3, 10].into(), "{n} {}", image.describe());
+        let last = DAY - 24 * HOUR + 2_000;
+        torn_once_or_twice(tree, last, &mut first, n, image);
+        no_gap_twice(tree, image);
+    });
+}
+
+crate::shares::shares! {
+    each_image_of_a_torn_tail_whose_gap_the_open_segment_refuses_keeps_the_tail_or_the_gap: Starts = a_refused_gap(), keeps_the_tail_or_the_gap;
+    share_1 share_2 share_3 share_4 share_5 share_6
 }
 
 #[test]

@@ -19,6 +19,7 @@ use super::rewrite_tests::{cleared, stalled, tick_until};
 use super::{Cleared, JOB_FILE, Outcome, Ticket, job_bytes};
 use crate::Column;
 use crate::durable::Step;
+use crate::durable::images::Image;
 use crate::flow::testing::{NOW, PATIENCE, Run, free, send, taken, until};
 use crate::frame::{Job, Request};
 use crate::part::{Redaction, hooks, read_redactions};
@@ -370,15 +371,15 @@ fn copy_part(from: &Path, to: &Path) {
         .unwrap();
 }
 
-/// Put the copy `copy` in place of the state file `part`, which holds the part, with no side
+/// Put the bytes `copy` in place of the state file `part`, which holds the part, with no side
 /// file.
-fn put_part(copy: &Path, part: &Path) {
+fn put_part(copy: &[u8], part: &Path) {
     for side in ["-wal", "-shm"] {
         let mut path = part.as_os_str().to_owned();
         path.push(side);
         let _ = std::fs::remove_file(path);
     }
-    std::fs::copy(copy, part).unwrap();
+    std::fs::write(part, copy).unwrap();
 }
 
 /// Each record of `records`, by its job and request.
@@ -1053,7 +1054,7 @@ fn a_part_from_before_the_record_gets_the_record_at_the_start() {
     );
     open_gate(&run);
     after_cut(&mut run);
-    put_part(&copy, &run.state_file());
+    put_part(&std::fs::read(&copy).unwrap(), &run.state_file());
     assert!(read_redactions(run.root.path(), None).unwrap().is_empty());
     attach_again(&mut run);
     run.start(free());
@@ -1127,12 +1128,24 @@ fn a_job_back_in_step_5_writes_its_record_again() {
     );
 }
 
+/// A record of steps 5 and 6 of a job.
+struct EndCuts {
+    /// The tickets of the job and of the next one.
+    tickets: Vec<super::Ticket>,
+    /// The time of the start of each image.
+    wall: i64,
+    /// The bytes of the part of before the record of the job, and of after it.
+    pre: Vec<u8>,
+    post: Vec<u8>,
+    images: Vec<Image>,
+}
+
 /// C-56 with `next`: each crash image from step 5 to the publish, with the part of its commits:
 /// the copy after the record where the image holds its commit, else the copy before it. The
 /// start ends the job and the next job: one record of each request, with no loss, a clean raw
 /// walk, and no name and no value of a client of [`with_client_rows`] in a decoded row or in the
 /// raw bytes of a file outside the month files.
-fn each_cut_of_steps_5_and_6(next: bool) {
+fn cuts_of_steps_5_and_6(next: bool) -> EndCuts {
     let (run, tickets, after) = started_from(with_client_rows(), next);
     step_until_job(&run, "the end of step 4", cleared);
     // A file that step 5 deletes, with each value of a client in its raw bytes, so that the raw
@@ -1187,12 +1200,9 @@ fn each_cut_of_steps_5_and_6(next: bool) {
     until_done(&run, tickets[0]);
     let to = to.load(Ordering::Acquire);
     assert_ne!(to, usize::MAX);
-    let mut images = 0;
+    let mut images = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    run.recorder.each_image(from, &mut |image| {
-        if image.cut > to {
-            return;
-        }
+    run.recorder.each_image_to(from, to, &mut |image| {
         let recorded = image.commits().iter().any(|label| label == "record 7");
         let key: Vec<_> = image
             .tree()
@@ -1200,48 +1210,56 @@ fn each_cut_of_steps_5_and_6(next: bool) {
             .filter(|(path, _)| !path.ends_with("state.sqlite"))
             .map(|(path, entry)| (path.clone(), entry.clone()))
             .collect();
-        if !seen.insert((recorded, key)) {
-            return;
+        if seen.insert((recorded, key)) {
+            images.push(image.clone());
         }
-        images += 1;
-        let mut cut = Run::new();
-        cut.clock = crate::flow::clock::Manual::at(wall);
-        image.write_to(cut.root.path()).unwrap();
-        put_part(if recorded { &post } else { &pre }, &cut.state_file());
-        attach_again(&mut cut);
-        cut.start(free());
-        cut.until_started();
-        open_gate(&cut);
-        let said = image.describe().to_owned();
-        for ticket in tickets.iter().chain(&after) {
-            assert_eq!(
-                until_done(&cut, *ticket),
-                Cleared { record_lost: false },
-                "{said}: {ticket:?}"
-            );
-        }
-        let mut expected: Vec<_> = tickets
-            .iter()
-            .chain(&after)
-            .map(|t| (t.job, t.request))
-            .collect();
-        expected.sort_unstable();
-        assert_eq!(keys(&records(&cut)), expected, "{said}");
-        assert!(
-            dirt(&cut.telemetry()).is_empty(),
-            "{said}: {:?}",
-            dirt(&cut.telemetry())
-        );
-        let left = uncleared(&cut.telemetry());
-        assert!(left.is_empty(), "{said}: {left:?}");
-        // The walk of every frame and every file. The one span that a cut can leave is a torn tail
-        // at the end of the newest segment of the log, which the walk unpacks as far as it goes
-        // and searches by its raw bytes too.
-        let walked = super::walk_tests::walk(cut.root.path(), &c56_needles(), &c56_cleared());
-        assert!(walked.found.is_empty(), "{said}: {:#?}", walked.found);
-        walked.assert_torn_tail_at_most(&cut.telemetry(), &said);
     });
-    assert!(images > 3, "{images}");
+    assert!(images.len() > 3, "{} images", images.len());
+    EndCuts {
+        tickets: tickets.into_iter().chain(after).collect(),
+        wall,
+        pre: std::fs::read(&pre).unwrap(),
+        post: std::fs::read(&post).unwrap(),
+        images,
+    }
+}
+
+/// The start on `image` of a record of [`cuts_of_steps_5_and_6`], to the end of each job.
+fn ends_each_job(cuts: &EndCuts, image: &Image) {
+    let recorded = image.commits().iter().any(|label| label == "record 7");
+    let mut cut = Run::new();
+    cut.clock = crate::flow::clock::Manual::at(cuts.wall);
+    image.write_to(cut.root.path()).unwrap();
+    let part = if recorded { &cuts.post } else { &cuts.pre };
+    put_part(part, &cut.state_file());
+    attach_again(&mut cut);
+    cut.start(free());
+    cut.until_started();
+    open_gate(&cut);
+    let said = image.describe().to_owned();
+    for ticket in &cuts.tickets {
+        assert_eq!(
+            until_done(&cut, *ticket),
+            Cleared { record_lost: false },
+            "{said}: {ticket:?}"
+        );
+    }
+    let mut expected: Vec<_> = cuts.tickets.iter().map(|t| (t.job, t.request)).collect();
+    expected.sort_unstable();
+    assert_eq!(keys(&records(&cut)), expected, "{said}");
+    assert!(
+        dirt(&cut.telemetry()).is_empty(),
+        "{said}: {:?}",
+        dirt(&cut.telemetry())
+    );
+    let left = uncleared(&cut.telemetry());
+    assert!(left.is_empty(), "{said}: {left:?}");
+    // The walk of every frame and every file. The one span that a cut can leave is a torn tail
+    // at the end of the newest segment of the log, which the walk unpacks as far as it goes
+    // and searches by its raw bytes too.
+    let walked = super::walk_tests::walk(cut.root.path(), &c56_needles(), &c56_cleared());
+    assert!(walked.found.is_empty(), "{said}: {:#?}", walked.found);
+    walked.assert_torn_tail_at_most(&cut.telemetry(), &said);
 }
 
 /// The values of the rows of [`with_client_rows`], which a job of the names and the clients
@@ -1327,18 +1345,18 @@ fn uncleared(telemetry: &Path) -> Vec<String> {
     found
 }
 
-/// C-56 with a queued next job, which takes the place of the job file by form 1. Break: the
-/// change-over comes before the record.
-#[test]
-fn each_cut_of_steps_5_and_6_with_a_next_job_ends_both_jobs() {
-    each_cut_of_steps_5_and_6(true);
+crate::shares::shares! {
+    /// C-56 with a queued next job, which takes the place of the job file by form 1. Break: the
+    /// change-over comes before the record.
+    each_cut_of_steps_5_and_6_with_a_next_job_ends_both_jobs: EndCuts = cuts_of_steps_5_and_6(true), ends_each_job;
+    share_1 share_2 share_3 share_4
 }
 
-/// C-56 with no next job, where form 5 deletes the job file. Break: the change-over comes before
-/// the record.
-#[test]
-fn each_cut_of_steps_5_and_6_with_no_next_job_ends_the_job() {
-    each_cut_of_steps_5_and_6(false);
+crate::shares::shares! {
+    /// C-56 with no next job, where form 5 deletes the job file. Break: the change-over comes before
+    /// the record.
+    each_cut_of_steps_5_and_6_with_no_next_job_ends_the_job: EndCuts = cuts_of_steps_5_and_6(false), ends_each_job;
+    share_1 share_2
 }
 
 /// Three requests of the asker of the job: a new column, a retry of the same column, and the

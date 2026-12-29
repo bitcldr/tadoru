@@ -105,14 +105,15 @@ fn thirty_days_of_questions_count_once() {
     }
 }
 
-/// Each crash image of the appends and syncs of a log of four flushes from the first start of a
-/// store, in the first hour of a day, which writes no seal: the first close with a frame of the
-/// questions of its hour and of the next one, a step of the clock back and one forward, late
-/// questions, and a run of empty hours. The start finishes what the cut left, and the seals and
-/// their corrections then count every question that the log holds once. Break: give the start the
-/// position of the first seal in place of the last.
-#[test]
-fn each_crash_image_counts_every_question_once() {
+/// A record of the first hours of a log.
+struct Hours {
+    /// The time of the last flush.
+    now: i64,
+    images: Vec<Image>,
+}
+
+/// The images of four flushes, each one once.
+fn four_flushes() -> Hours {
     let root = tempfile::tempdir().unwrap();
     let recorder = Recorder::attach(root.path());
     let mut rng = StdRng::seed_from_u64(7);
@@ -130,7 +131,7 @@ fn each_crash_image_counts_every_question_once() {
     // An image that an earlier cut left already gives the same start: each one goes once.
     let paths: Vec<String> = recorder.live().into_keys().collect();
     let mut seen: HashSet<u64> = HashSet::new();
-    let mut images = 0;
+    let mut images = Vec::new();
     let mut all = 0;
     recorder.each_image(from, &mut |image: &Image| {
         all += 1;
@@ -138,28 +139,44 @@ fn each_crash_image_counts_every_question_once() {
         for path in &paths {
             (path, image.file(path)).hash(&mut hasher);
         }
-        if !seen.insert(hasher.finish()) {
-            return;
+        if seen.insert(hasher.finish()) {
+            images.push(image.clone());
         }
-        images += 1;
-        let copy = tempfile::tempdir().unwrap();
-        image.write_to(copy.path()).unwrap();
-        let (mut bench, _) = Bench::start(copy.path(), now, OPEN_HOUR, 400);
-        bench.flush(now + 3 * HOUR_MS);
-        assert_eq!(bench.rollups.late_dropped(), 0, "{}", image.describe());
-        let logged = in_the_log(copy.path());
-        let sealed = in_the_seals(copy.path());
-        assert!(
-            same(&logged, &sealed),
-            "{}: {logged:?} {sealed:?}",
-            image.describe()
-        );
-        assert_eq!(
-            sampling_in_the_seals(copy.path()),
-            sampling_in_the_log(copy.path()),
-            "{}",
-            image.describe()
-        );
     });
-    assert!(images > 50, "{images} of {all} images");
+    assert!(images.len() > 50, "{} of {all} images", images.len());
+    Hours { now, images }
+}
+
+/// A start on `image` of [`four_flushes`].
+fn counts_every_question_once(hours: &Hours, image: &Image) {
+    let now = hours.now;
+    let copy = tempfile::tempdir().unwrap();
+    image.write_to(copy.path()).unwrap();
+    let (mut bench, _) = Bench::start(copy.path(), now, OPEN_HOUR, 400);
+    bench.flush(now + 3 * HOUR_MS);
+    assert_eq!(bench.rollups.late_dropped(), 0, "{}", image.describe());
+    let logged = in_the_log(copy.path());
+    let sealed = in_the_seals(copy.path());
+    assert!(
+        same(&logged, &sealed),
+        "{}: {logged:?} {sealed:?}",
+        image.describe()
+    );
+    assert_eq!(
+        sampling_in_the_seals(copy.path()),
+        sampling_in_the_log(copy.path()),
+        "{}",
+        image.describe()
+    );
+}
+
+crate::shares::shares! {
+    /// Each crash image of the appends and syncs of a log of four flushes from the first start of a
+    /// store, in the first hour of a day, which writes no seal: the first close with a frame of the
+    /// questions of its hour and of the next one, a step of the clock back and one forward, late
+    /// questions, and a run of empty hours. The start finishes what the cut left, and the seals and
+    /// their corrections then count every question that the log holds once. Break: give the start the
+    /// position of the first seal in place of the last.
+    each_crash_image_counts_every_question_once: Hours = four_flushes(), counts_every_question_once;
+    share_1 share_2 share_3 share_4
 }

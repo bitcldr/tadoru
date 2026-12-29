@@ -19,6 +19,7 @@ use super::split_tests::settled;
 use super::walk_tests::{Cleared, Needles, walk};
 use super::{Ticket, job_of};
 use crate::Column;
+use crate::durable::images::Image;
 use crate::flow::testing::{HOUR, NOW, Run, free, taken};
 use crate::frame::{self, Body, Phase};
 use crate::rollup::hour_of;
@@ -41,14 +42,14 @@ fn copy_part(from: &Path, to: &Path) {
         .unwrap();
 }
 
-/// Put the copy `copy` in place of the state file `part`, with no side file.
-fn put_part(copy: &Path, part: &Path) {
+/// Put the bytes `copy` in place of the state file `part`, with no side file.
+fn put_part(copy: &[u8], part: &Path) {
     for side in ["-wal", "-shm"] {
         let mut path = part.as_os_str().to_owned();
         path.push(side);
         let _ = std::fs::remove_file(path);
     }
-    std::fs::copy(copy, part).unwrap();
+    std::fs::write(part, copy).unwrap();
 }
 
 /// The values of `column` of the rows `numbers` of [`client_row`].
@@ -154,7 +155,7 @@ fn fixture(daily: bool) -> Run {
 
 /// Start a new run on `image` at the wall time `wall`, beside the part `part`, and let the job
 /// of `ticket` end.
-fn start_on(image: &crate::durable::images::Image, wall: i64, part: &Path, ticket: Ticket) -> Run {
+fn start_on(image: &Image, wall: i64, part: &[u8], ticket: Ticket) -> Run {
     let mut cut = Run::new();
     cut.clock = crate::flow::clock::Manual::at(wall);
     image.write_to(cut.root.path()).unwrap();
@@ -168,7 +169,7 @@ fn start_on(image: &crate::durable::images::Image, wall: i64, part: &Path, ticke
 }
 
 /// The key of the tree of `image`, so that two images with the same files start once.
-fn key(image: &crate::durable::images::Image) -> Vec<(String, crate::durable::images::Entry)> {
+fn key(image: &Image) -> Vec<(String, crate::durable::images::Entry)> {
     image
         .tree()
         .iter()
@@ -247,6 +248,20 @@ fn holds_a_cleared_row(log: &Path, column: Column, line: u64) -> bool {
     found
 }
 
+/// A record of a job of `column`, with `purge`, across the early seal of the hour of its request.
+struct SealCuts {
+    column: Column,
+    purge: bool,
+    ticket: Ticket,
+    /// The time of the start of each image.
+    wall: i64,
+    /// The bytes of the part of before the request.
+    part: Vec<u8>,
+    /// The images, by what they say, that hold an early seal of the hour.
+    early: std::collections::BTreeSet<String>,
+    images: Vec<Image>,
+}
+
 /// A cut of the power at each disk operation from the end of the write of the boundary of a job
 /// of `column` with `purge` to the end of its step 4, across the seal of the hour of its request
 /// at step 3.8 and the sync of that seal, and with a purge the rewrite of the month file that
@@ -262,7 +277,7 @@ fn holds_a_cleared_row(log: &Path, column: Column, line: u64) -> bool {
 /// to its month file is not synced; a start counts into the open hour again the frames that its
 /// last early seal covers; a purge takes the keys of the other column out of the hour too; a
 /// start that finds an early seal last on the disk counts no early part.
-fn cut_around_the_seal(column: Column, purge: bool) {
+fn around_the_seal(column: Column, purge: bool) -> SealCuts {
     let run = fixture(false);
     let at = run.flow().shared().clock.wall_ms();
     let hour = hour_of(at);
@@ -294,24 +309,12 @@ fn cut_around_the_seal(column: Column, purge: bool) {
     let from = from.load(Ordering::Acquire);
     assert_ne!(from, usize::MAX);
     let line = job.boundary.unwrap().line;
-    let numbers: Vec<u64> = BEFORE.chain(QUEUED).collect();
-    let count = numbers.len() as u64;
-    let cleared_of = Cleared {
-        line: u64::MAX,
-        rows: vec![column],
-        lists: if purge { vec![column] } else { Vec::new() },
-        through: Some(u64::MAX),
-    };
-    let kept = if purge {
-        vec![other(column)]
-    } else {
-        vec![column, other(column)]
-    };
+    let count = BEFORE.chain(QUEUED).count() as u64;
     // First each image as the cut left it, before any start: a start counts the hour again from
     // the rows, which can hide a seal that the cut lost.
     let mut early_on_disk = std::collections::BTreeMap::new();
-    run.recorder.each_image(from, &mut |image| {
-        if image.cut > to || early_on_disk.contains_key(&key(image)) {
+    run.recorder.each_image_to(from, to, &mut |image| {
+        if early_on_disk.contains_key(&key(image)) {
             return;
         }
         let said = format!("{column:?}, purge {purge}, {}", image.describe());
@@ -361,70 +364,101 @@ fn cut_around_the_seal(column: Column, purge: bool) {
             "no rename of the month file: {lines:#?}"
         );
     }
-    let (mut images, mut seen) = (0, std::collections::BTreeSet::new());
+    let (mut images, mut seen) = (Vec::new(), std::collections::BTreeSet::new());
     let mut starts = std::collections::BTreeSet::new();
-    run.recorder.each_image(from, &mut |image| {
-        if image.cut > to || !seen.insert(key(image)) {
+    run.recorder.each_image_to(from, to, &mut |image| {
+        if !seen.insert(key(image)) {
             return;
         }
         // An image that a start cannot tell from one before it runs no start. The image that lost
         // no op of its cut runs one all the same, so each `.new` stands once with all its bytes,
         // which the walk for the values reads if the job leaves it.
         let lost = image.describe().contains("; ");
-        if !starts.insert(image.as_a_start_reads()) && lost {
-            return;
-        }
-        images += 1;
-        let said = format!("{column:?}, purge {purge}, {}", image.describe());
-        let on_disk = early_on_disk[&key(image)];
-        let cut = start_on(image, wall, &pre, ticket);
-        let found = walk(
-            cut.root.path(),
-            &needles(column, numbers.clone()),
-            &cleared_of,
-        )
-        .found;
-        assert!(found.is_empty(), "{said}: {found:#?}");
-        cut.step(Duration::from_millis(
-            u64::try_from(hour + HOUR - wall).unwrap() + 60_000,
-        ));
-        // The bound of the clock, 200 s, comes before the bound of real time.
-        let rollups = cut.telemetry().join("rollups");
-        cut.step_until(
-            &format!("{said}: the close of the hour"),
-            Duration::from_secs(200),
-            |_| seals_of(&rollups, hour).iter().any(|seal| !seal.2),
-        );
-        assert_eq!(
-            hour_totals(&cut.telemetry(), hour),
-            (count, count),
-            "{said}: {:?}",
-            seals_of(&rollups, hour)
-        );
-        // The close names its early part: one that this run wrote, or one that the start found
-        // last on the disk, whose count it cannot know.
-        let parts = if on_disk {
-            crate::frame::UNKNOWN_PARTS
-        } else {
-            1
-        };
-        let closes: Vec<u8> = seals_of(&rollups, hour)
-            .iter()
-            .filter(|seal| !seal.2)
-            .map(|seal| seal.3)
-            .collect();
-        assert_eq!(closes, [parts], "{said}");
-        for column in &kept {
-            let keys = hourly_keys(&cut.telemetry(), hour, *column);
-            for n in &numbers {
-                assert!(
-                    keys.contains(&key_of(*column, *n)),
-                    "{said}: {column:?} {n} not in {keys:?}"
-                );
-            }
+        if starts.insert(image.as_a_start_reads()) || !lost {
+            images.push(image.clone());
         }
     });
-    assert!(images > 0, "no image checked");
+    let early = images
+        .iter()
+        .filter(|image| early_on_disk[&key(image)])
+        .map(|image| image.describe().to_owned())
+        .collect();
+    SealCuts {
+        column,
+        purge,
+        ticket,
+        wall,
+        part: std::fs::read(&pre).unwrap(),
+        early,
+        images,
+    }
+}
+
+/// The start on `image` of a record of [`around_the_seal`], to the close of the hour of its request.
+fn keeps_its_counts(cuts: &SealCuts, image: &Image) {
+    let (column, purge, wall) = (cuts.column, cuts.purge, cuts.wall);
+    let hour = hour_of(wall);
+    let numbers: Vec<u64> = BEFORE.chain(QUEUED).collect();
+    let count = numbers.len() as u64;
+    let cleared_of = Cleared {
+        line: u64::MAX,
+        rows: vec![column],
+        lists: if purge { vec![column] } else { Vec::new() },
+        through: Some(u64::MAX),
+    };
+    let kept = if purge {
+        vec![other(column)]
+    } else {
+        vec![column, other(column)]
+    };
+    let said = format!("{column:?}, purge {purge}, {}", image.describe());
+    let on_disk = cuts.early.contains(image.describe());
+    let cut = start_on(image, wall, &cuts.part, cuts.ticket);
+    let found = walk(
+        cut.root.path(),
+        &needles(column, numbers.clone()),
+        &cleared_of,
+    )
+    .found;
+    assert!(found.is_empty(), "{said}: {found:#?}");
+    cut.step(Duration::from_millis(
+        u64::try_from(hour + HOUR - wall).unwrap() + 60_000,
+    ));
+    // The bound of the clock, 200 s, comes before the bound of real time.
+    let rollups = cut.telemetry().join("rollups");
+    cut.step_until(
+        &format!("{said}: the close of the hour"),
+        Duration::from_secs(200),
+        |_| seals_of(&rollups, hour).iter().any(|seal| !seal.2),
+    );
+    assert_eq!(
+        hour_totals(&cut.telemetry(), hour),
+        (count, count),
+        "{said}: {:?}",
+        seals_of(&rollups, hour)
+    );
+    // The close names its early part: one that this run wrote, or one that the start found
+    // last on the disk, whose count it cannot know.
+    let parts = if on_disk {
+        crate::frame::UNKNOWN_PARTS
+    } else {
+        1
+    };
+    let closes: Vec<u8> = seals_of(&rollups, hour)
+        .iter()
+        .filter(|seal| !seal.2)
+        .map(|seal| seal.3)
+        .collect();
+    assert_eq!(closes, [parts], "{said}");
+    for column in &kept {
+        let keys = hourly_keys(&cut.telemetry(), hour, *column);
+        for n in &numbers {
+            assert!(
+                keys.contains(&key_of(*column, *n)),
+                "{said}: {column:?} {n} not in {keys:?}"
+            );
+        }
+    }
 }
 
 /// A cut of the power at each disk operation from the publish of the answer of a job of `column`
@@ -472,7 +506,7 @@ fn cut_after_the_answer(column: Column, purge: bool) {
     let to = run.recorder.mark();
     let from = from.load(Ordering::Acquire);
     assert_ne!(from, usize::MAX);
-    assert!(post.exists(), "no copy of the part after the record");
+    let post = std::fs::read(&post).expect("no copy of the part after the record");
     let wall = run.flow().shared().clock.wall_ms();
     let cleared_of = Cleared {
         line: boundary.line,
@@ -482,8 +516,8 @@ fn cut_after_the_answer(column: Column, purge: bool) {
     };
     let needles = needles(column, BEFORE.chain(QUEUED));
     let (mut images, mut seen) = (0, std::collections::BTreeSet::new());
-    run.recorder.each_image(from, &mut |image| {
-        if image.cut > to || !seen.insert(key(image)) {
+    run.recorder.each_image_to(from, to, &mut |image| {
+        if !seen.insert(key(image)) {
             return;
         }
         images += 1;
@@ -514,28 +548,28 @@ fn cut_after_the_answer(column: Column, purge: bool) {
     assert!(images > 0, "no image checked");
 }
 
-/// [`cut_around_the_seal`] for a clear of the names.
-#[test]
-fn a_cut_around_the_seal_of_a_clear_of_the_names_keeps_its_counts() {
-    cut_around_the_seal(Column::Name, false);
+crate::shares::shares! {
+    /// [`around_the_seal`] for a clear of the names.
+    a_cut_around_the_seal_of_a_clear_of_the_names_keeps_its_counts: SealCuts = around_the_seal(Column::Name, false), keeps_its_counts;
+    share_1 share_2
 }
 
-/// [`cut_around_the_seal`] for a purge of the names.
-#[test]
-fn a_cut_around_the_seal_of_a_purge_of_the_names_keeps_its_counts() {
-    cut_around_the_seal(Column::Name, true);
+crate::shares::shares! {
+    /// [`around_the_seal`] for a purge of the names.
+    a_cut_around_the_seal_of_a_purge_of_the_names_keeps_its_counts: SealCuts = around_the_seal(Column::Name, true), keeps_its_counts;
+    share_1 share_2
 }
 
-/// [`cut_around_the_seal`] for a clear of the clients.
-#[test]
-fn a_cut_around_the_seal_of_a_clear_of_the_clients_keeps_its_counts() {
-    cut_around_the_seal(Column::Client, false);
+crate::shares::shares! {
+    /// [`around_the_seal`] for a clear of the clients.
+    a_cut_around_the_seal_of_a_clear_of_the_clients_keeps_its_counts: SealCuts = around_the_seal(Column::Client, false), keeps_its_counts;
+    share_1 share_2 share_3 share_4
 }
 
-/// [`cut_around_the_seal`] for a purge of the clients.
-#[test]
-fn a_cut_around_the_seal_of_a_purge_of_the_clients_keeps_its_counts() {
-    cut_around_the_seal(Column::Client, true);
+crate::shares::shares! {
+    /// [`around_the_seal`] for a purge of the clients.
+    a_cut_around_the_seal_of_a_purge_of_the_clients_keeps_its_counts: SealCuts = around_the_seal(Column::Client, true), keeps_its_counts;
+    share_1 share_2 share_3 share_4
 }
 
 /// [`cut_after_the_answer`] for a clear of the names.
