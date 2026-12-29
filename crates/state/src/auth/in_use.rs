@@ -206,6 +206,21 @@ impl ProvedBy {
             )
             .map_err(|error| StoreError::failed("reading a session again", &error))
     }
+
+    /// Whether it is a session of a login at a provider. It is for a proof that [`ProvedBy::stands`] took in the same
+    /// read, because this does not say whether the login counts.
+    pub(super) fn is_outside(&self, connection: &Connection) -> Result<bool, StoreError> {
+        let AccountCredential::Session(id) = &self.credential else {
+            return Ok(false);
+        };
+        connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND through IS NOT NULL)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("reading the login of a session", &error))
+    }
 }
 
 /// What became of a write that the password of an account proves.

@@ -461,6 +461,73 @@ async fn an_api_token_is_not_asked() {
     assert!(is_one(&answer, TO_ENROLL), "{answer:?}");
 }
 
+/// A session of a login at a provider is whole under the rule, with its rights, and `GET /api/session` says so. That holds
+/// for an account with no factor, and also where the table of the factors does not read. A session of the same account by
+/// its password has to enroll. With the settings of the provider changed, the first session is no session.
+/// Breaks, each alone: the rule asks the session of a provider, it leaves out each session, it asks after the factor.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_session_of_a_provider_is_not_asked() {
+    use state::auth::testing::{count_outside, put_outside_identity, put_sign_in_state};
+    use tadoru_core::login_provider::SignUp;
+    let issuer = "https://login.home.example";
+    for rule in [ALL, SecondFactor::Admins] {
+        let (of, password) = asked_for(rule);
+        let auth = &of.state.auth;
+        let now = UnixSeconds::new(now_seconds());
+        put_sign_in_state(auth, Some(issuer), Some([7; 16]), 30).unwrap();
+        put_outside_identity(auth, "link", &of.tester, issuer, None).unwrap();
+        count_outside(auth, true).unwrap();
+        let login = state::OutsideLogin {
+            mark: &[7; 16],
+            before: auth.answers_before(),
+            sign_up: SignUp::All,
+            issuer,
+            subject: "link",
+            name: None,
+            display: None,
+            groups: &[],
+        };
+        let (presented, whole) = tadoru_core::Presented::generate();
+        let session = state::NewSession {
+            id: &presented.id,
+            verifier: &tadoru_core::hash_token(&presented.secret),
+            csrf: "the-forgery-token",
+            created_at: now,
+            expires_at: UnixSeconds::new(now.value() + 600),
+        };
+        let done = auth.finish_outside_login(&login, &session, None, &|| now);
+        let Ok(state::OutsideLoggedIn::Done { session, .. }) = done else {
+            panic!("the login did not start a session");
+        };
+        assert_eq!(session.account, of.tester);
+        let provider = || {
+            Request::builder()
+                .header("cookie", format!("tadoru_session={}", whole.expose()))
+                .header("x-csrf-token", "the-forgery-token")
+        };
+        let answer = of.ask(get_of(&password, "/api/accounts")).await;
+        assert!(is_one(&answer, TO_ENROLL), "{answer:?}");
+        let (status, said) = of.read(provider(), "/api/session").await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(said["must_enroll"], json!(false), "{said}");
+        assert_eq!(said["rights"]["admin"], json!(true), "{said}");
+        let (status, _) = of.read(provider(), "/api/accounts").await;
+        assert_eq!(status, StatusCode::OK);
+
+        let root = of._dir.path().join("state");
+        state::auth::testing::break_table(&root, "second_factors").unwrap();
+        let (status, _) = of.read(provider(), "/api/zones").await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = of.ask(get_of(&password, "/api/zones")).await;
+        assert!(is_one(&answer, UNREAD), "{answer:?}");
+
+        put_sign_in_state(auth, Some(issuer), Some([8; 16]), 30).unwrap();
+        let (status, _) = of.read(provider(), "/api/session").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+}
+
 /// On the socket the word of the kernel passes under the rule, because it has no account. It does not stand in for a
 /// session that arrives. Break: the word of the kernel counts where the session has to enroll.
 #[tokio::test]

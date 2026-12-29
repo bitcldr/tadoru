@@ -290,6 +290,8 @@ pub enum AccountChangeAction {
     GroupMap,
     GroupUnmap,
     LinkRemove,
+    LinkAdd,
+    ProviderGroups,
     /// A word of a newer build, which this one does not know.
     Unknown,
 }
@@ -322,6 +324,8 @@ impl From<Option<state::AccountAction>> for AccountChangeAction {
             Some(Action::GroupMap) => Self::GroupMap,
             Some(Action::GroupUnmap) => Self::GroupUnmap,
             Some(Action::LinkRemove) => Self::LinkRemove,
+            Some(Action::LinkAdd) => Self::LinkAdd,
+            Some(Action::ProviderGroups) => Self::ProviderGroups,
             None => Self::Unknown,
         }
     }
@@ -921,6 +925,8 @@ mod tests {
             (AccountAction::GroupMap, "group-map"),
             (AccountAction::GroupUnmap, "group-unmap"),
             (AccountAction::LinkRemove, "link-remove"),
+            (AccountAction::LinkAdd, "link-add"),
+            (AccountAction::ProviderGroups, "provider-groups"),
         ];
         assert_eq!(actions.map(|(action, _)| action), AccountAction::ALL);
         for (action, literal) in actions {

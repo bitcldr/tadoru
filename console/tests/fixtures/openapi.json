@@ -19892,6 +19892,8 @@
           "group-map",
           "group-unmap",
           "link-remove",
+          "link-add",
+          "provider-groups",
           "unknown"
         ]
       },
@@ -19906,7 +19908,7 @@
           },
           "action": {
             "$ref": "#/components/schemas/AccountChangeAction",
-            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account\nthat went off or on, `totp-on` where a second factor of the account came on, `totp-off` where one was taken away, `recovery-codes` for new recovery codes, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:\n`group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and\n`member-remove` for an account that came into a group or went. `group-map` and `group-unmap` for a group of a\nlogin provider that gives this group from now on or no longer, and `link-remove` for an account whose link to a\nlogin provider was taken away. `unknown` for a change that this\nbuild cannot name, which a newer build wrote."
+            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `disable` or `enable` for an account\nthat went off or on, `totp-on` where a second factor of the account came on, `totp-off` where one was taken away, `recovery-codes` for new recovery codes, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:\n`group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and\n`member-remove` for an account that came into a group or went. `group-map` and `group-unmap` for a group of a\nlogin provider that gives this group from now on or no longer, and `link-add` and `link-remove` for an account\nthat got a link to a login provider or lost one. `provider-groups` for a login that changed the groups that the\nprovider gives. `unknown` for a change that this\nbuild cannot name, which a newer build wrote."
           },
           "actor": {
             "type": "string",

@@ -26,18 +26,20 @@ pub(crate) enum Proven {
 
 impl Proven {
     /// What `caller`, whom `session` or else an API token proved, is under the setting of now. `factor` is of the
-    /// read that gave the rights.
+    /// read that gave the rights, and so is `outside`: whether the session is of a login at a provider.
     pub(super) fn of(
         state: &ApiState,
         caller: Caller,
         session: Option<state::Session>,
         factor: state::Factor,
+        outside: bool,
     ) -> Self {
         // The rule is for logins. A token was made by a person who got through one.
         let Some(session) = session else {
             return Self::Whole(caller, None);
         };
-        if !asks(state, &caller.rights) {
+        // The provider asks for its own second factor, and this server cannot see whether it did.
+        if outside || !asks(state, &caller.rights) {
             return Self::Whole(caller, Some(session));
         }
         match factor {

@@ -8,7 +8,7 @@
 //! outside. A connection without the function fails the read and gives no right.
 
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, params_from_iter};
+use rusqlite::{Connection, params, params_from_iter};
 use tadoru_core::UnixSeconds;
 
 use super::super::{account_managers, placeholders};
@@ -88,6 +88,24 @@ pub(in crate::auth) fn session_counts(held: &str) -> String {
              AND EXISTS (SELECT 1 FROM outside_identities AS person
                          WHERE person.id = {held}.identity AND person.account = {held}.account)))"
     )
+}
+
+/// Whether the settings of the provider still are those of the login that began with `mark`, and `issuer` is the provider
+/// that counts. It is no while they change, and while the switch is off.
+pub(in crate::auth::outside) fn settings_hold(
+    connection: &Connection,
+    mark: &[u8; 16],
+    issuer: &str,
+) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            &format!(
+                "SELECT {COUNTS}() AND EXISTS (SELECT 1 FROM sign_in_state WHERE mark = ?1 AND issuer = ?2)"
+            ),
+            params![mark, issuer],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the mark of the sign-in", &error))
 }
 
 /// Whether an administrator can log in, as far as this server knows.

@@ -805,6 +805,12 @@ fn each_read_of_the_sessions_takes_the_rule_or_says_why_not() {
             "`lasts`, which comes after `stands` alone",
         ),
         ("auth.rs", "INSERT INTO sessions", "a new one"),
+        ("login.rs", "INSERT INTO sessions", "a new one"),
+        (
+            "in_use.rs",
+            "SELECT 1 FROM sessions WHERE id = ?1 AND through IS NOT NULL",
+            "which kind of session it is, after `stands`",
+        ),
         ("auth.rs", "\"DELETE FROM sessions\"", "all of a restore go"),
         (
             "auth.rs",

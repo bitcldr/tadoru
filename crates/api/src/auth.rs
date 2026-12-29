@@ -1169,6 +1169,7 @@ fn answered(
     let Some(state::Behind {
         rights: account,
         factor,
+        outside,
     }) = behind
     else {
         // The credential proved somebody a moment ago. Since then it was revoked or ended, an enrollment
@@ -1204,7 +1205,7 @@ fn answered(
         acting,
         proved,
     };
-    Ok(Proven::of(state, caller, session, factor))
+    Ok(Proven::of(state, caller, session, factor, outside))
 }
 
 /// What a credential proved: the account of a bearer token with the public identifier and the end of the

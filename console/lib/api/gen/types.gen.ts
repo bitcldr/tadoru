@@ -21,7 +21,7 @@ export type Accepting = {
 /**
  * What one change of the account history did.
  */
-export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'disable' | 'enable' | 'totp-off' | 'totp-on' | 'recovery-codes' | 'group-map' | 'group-unmap' | 'link-remove' | 'unknown';
+export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'disable' | 'enable' | 'totp-off' | 'totp-on' | 'recovery-codes' | 'group-map' | 'group-unmap' | 'link-remove' | 'link-add' | 'provider-groups' | 'unknown';
 
 /**
  * One account change, as a read answers it.
@@ -36,8 +36,9 @@ export type AccountChangeRow = {
      * that went off or on, `totp-on` where a second factor of the account came on, `totp-off` where one was taken away, `recovery-codes` for new recovery codes, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
      * `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
      * `member-remove` for an account that came into a group or went. `group-map` and `group-unmap` for a group of a
-     * login provider that gives this group from now on or no longer, and `link-remove` for an account whose link to a
-     * login provider was taken away. `unknown` for a change that this
+     * login provider that gives this group from now on or no longer, and `link-add` and `link-remove` for an account
+     * that got a link to a login provider or lost one. `provider-groups` for a login that changed the groups that the
+     * provider gives. `unknown` for a change that this
      * build cannot name, which a newer build wrote.
      */
     action: AccountChangeAction;

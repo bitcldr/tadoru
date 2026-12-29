@@ -220,6 +220,9 @@ pub struct AccountRights {
 pub struct Behind {
     pub rights: AccountRights,
     pub factor: Factor,
+    /// Whether a session of a login at a provider proved the request. The provider asks for its own second factor, so
+    /// a rule that asks for one here leaves such a session out. The session counts, or there is no [`Behind`].
+    pub outside: bool,
 }
 
 impl AccountRights {
@@ -644,7 +647,12 @@ impl AuthStore {
         };
         between();
         let factor = Factor::of(&snapshot, id);
-        Ok(Some(Behind { rights, factor }))
+        let outside = proved.is_outside(&snapshot)?;
+        Ok(Some(Behind {
+            rights,
+            factor,
+            outside,
+        }))
     }
 
     /// [`AuthStore::account_rights`], with a call between the read of the account and the rest.
@@ -825,7 +833,7 @@ pub(super) fn snapshot(connection: &Connection) -> Result<Transaction<'_>, Store
 
 /// How many groups the account `id` has besides the group `besides`, by hand or from outside, live or not. The bound
 /// of an account counts these, at each write and at each read.
-fn groups_held(
+pub(super) fn groups_held(
     connection: &Connection,
     id: &str,
     besides: Option<&str>,

@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::{Component, Path};
 use std::sync::Arc;
 
+pub use tadoru_core::login_provider::SignUp;
 use tadoru_core::login_provider::{
     CLIENT_ID_MAX, ClientAuth, HttpsUrl, Issuer, OPENID, SCOPE_MAX, SCOPES_MAX, UrlProblem,
     are_scopes, is_client_id,
@@ -109,7 +110,8 @@ pub struct Oidc {
     sign_up: SignUp,
 }
 
-/// Whom this server asks for a second factor after the password. It never asks an API token.
+/// Whom this server asks for a second factor after the password. It never asks an API token, and never a session of a
+/// login at a provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecondFactor {
     /// Nobody: each person decides.
@@ -117,17 +119,6 @@ pub enum SecondFactor {
     /// Each account that has the role `admin`, of its own or from a group.
     Admins,
     /// Each account.
-    All,
-}
-
-/// Who gets an account at the first login at the provider.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SignUp {
-    /// A person in a group that a group of this server is mapped to.
-    Mapped,
-    /// Nobody: an admin links each account.
-    Off,
-    /// Each person that the provider lets in.
     All,
 }
 

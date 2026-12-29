@@ -2,7 +2,8 @@
 //! provider is here, which group of a provider gives which group of this server, and who came with which group.
 //!
 //! These rows give rights only through the rules of [`live`]. An administrator writes the lines of the map ([`map`]) and
-//! takes a link away ([`links`]). Nothing in this build writes a link, a membership or the settings.
+//! takes a link away ([`links`]). A login writes the link and the memberships ([`login`]). Nothing in this build writes the
+//! settings.
 //!
 //! A group that a person has by hand is a row of `group_members`, and one that a provider gave is a row of
 //! `outside_members`. So a login that takes the groups of a provider away never takes one that somebody gave
@@ -14,6 +15,7 @@ use super::groups::MAX_GROUPS_OF_ACCOUNT;
 
 pub(super) mod links;
 pub(super) mod live;
+pub(super) mod login;
 pub(super) mod map;
 
 #[cfg(test)]

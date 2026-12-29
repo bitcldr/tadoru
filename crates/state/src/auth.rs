@@ -636,11 +636,15 @@ pub enum AccountAction {
     GroupUnmap,
     /// The link of the account to a login provider was taken away.
     LinkRemove,
+    /// The account got a link to a login provider.
+    LinkAdd,
+    /// A login changed the groups that a login provider gives the account.
+    ProviderGroups,
 }
 
 impl AccountAction {
     /// Every action.
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::Create,
         Self::Rename,
         Self::Role,
@@ -665,6 +669,8 @@ impl AccountAction {
         Self::GroupMap,
         Self::GroupUnmap,
         Self::LinkRemove,
+        Self::LinkAdd,
+        Self::ProviderGroups,
     ];
 
     /// The word that the store holds for this action.
@@ -694,6 +700,8 @@ impl AccountAction {
             Self::GroupMap => "group-map",
             Self::GroupUnmap => "group-unmap",
             Self::LinkRemove => "link-remove",
+            Self::LinkAdd => "link-add",
+            Self::ProviderGroups => "provider-groups",
         }
     }
 
@@ -791,6 +799,8 @@ pub struct AuthStore {
     pending: Mutex<Option<String>>,
     /// The last uses of the credentials that the next write takes.
     uses: last_use::LastUses,
+    /// The number of the newest answer of a login provider.
+    answers: outside::login::Answers,
 }
 
 /// The names of the metrics of this store.
@@ -867,12 +877,15 @@ impl AuthStore {
         tables_stand(&connection, &path)?;
         outside::live::count_on(&connection, false)
             .map_err(|error| StoreError::unopenable(&path, &error))?;
+        let answers = outside::login::Answers::of(&connection)
+            .map_err(|error| StoreError::unopenable(&path, &error))?;
         Ok(Self {
             connection: PartLock::new(Part::Auth, connection),
             path,
             busy,
             pending: Mutex::new(None),
             uses: last_use::LastUses::default(),
+            answers,
         })
     }
 
@@ -997,9 +1010,7 @@ impl AuthStore {
         // taken identifier wrote nothing.
         for _ in 0..IDENTIFIER_TRIES {
             let account = Account {
-                id: tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
-                    .expose()
-                    .to_string(),
+                id: new_account_id(),
                 name: name.to_string(),
                 role,
                 display: display.map(ToString::to_string),
@@ -1015,20 +1026,7 @@ impl AuthStore {
                     if let Err(unproved) = vouch.stands(transaction, needed)? {
                         return Ok(Err(unproved));
                     }
-                    match transaction.execute(
-                        "INSERT INTO accounts
-                             (id, name, role, display, verifier, created_at, updated_at, mark)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-                        params![
-                            account.id,
-                            account.name,
-                            account.role.label(),
-                            account.display,
-                            account.verifier,
-                            now.value(),
-                            account.mark.bytes(),
-                        ],
-                    ) {
+                    match insert_account(transaction, &account) {
                         Ok(_) => {}
                         Err(error) if taken_identifier(&error) => return Ok(Ok(false)),
                         Err(error) if taken_name(&error) => {
@@ -1361,23 +1359,7 @@ impl AuthStore {
                 {
                     return Ok(PasswordWrite::CodeUsed);
                 }
-                let name: String = transaction
-                    .query_row(
-                        "SELECT name FROM accounts WHERE id = ?1",
-                        params![session.account],
-                        |row| row.get(0),
-                    )
-                    .map_err(|error| StoreError::failed("reading an account", &error))?;
-                let by = session_acts::own(&session.account, &name, &session.id, from.address());
-                session_acts::write_act(
-                    transaction,
-                    session.created_at,
-                    &by,
-                    SessionAction::Login,
-                    &session.account,
-                    &session.id,
-                )?;
-                ended.set(sessions::opened(transaction, session, &from)?);
+                ended.set(logged_in(transaction, session, &from)?);
                 Ok(PasswordWrite::Done)
             },
             |written| written.is_done(),
@@ -1510,9 +1492,7 @@ impl AuthStore {
                 // take longer than the token has left.
                 let now = clock();
                 let account = Account {
-                    id: tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
-                        .expose()
-                        .to_string(),
+                    id: new_account_id(),
                     name: name.to_string(),
                     role: Role::Admin,
                     display: None,
@@ -2252,6 +2232,57 @@ fn others_can_administer(
     administrator_on(transaction, Some(besides))
 }
 
+/// A new identifier of an account.
+fn new_account_id() -> String {
+    tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
+        .expose()
+        .to_string()
+}
+
+/// The row of a new account, inside a write.
+fn insert_account(transaction: &Transaction<'_>, account: &Account) -> rusqlite::Result<usize> {
+    transaction.execute(
+        "INSERT INTO accounts
+             (id, name, role, display, verifier, created_at, updated_at, mark)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+        params![
+            account.id,
+            account.name,
+            account.role.label(),
+            account.display,
+            account.verifier,
+            account.created_at.value(),
+            account.mark.bytes(),
+        ],
+    )
+}
+
+/// What each login leaves beside the row of its session: its act, where it came from, and the end of the sessions of
+/// the account past their limit. Whether a session ended.
+fn logged_in(
+    transaction: &Transaction<'_>,
+    session: &Session,
+    from: &LoginFrom,
+) -> Result<bool, StoreError> {
+    let name: String = transaction
+        .query_row(
+            "SELECT name FROM accounts WHERE id = ?1",
+            params![session.account],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading an account", &error))?;
+    let by = session_acts::own(&session.account, &name, &session.id, from.address());
+    session_acts::write_act(
+        transaction,
+        session.created_at,
+        &by,
+        SessionAction::Login,
+        &session.account,
+        &session.id,
+    )?;
+    sessions::opened(transaction, session, from)
+}
+
 /// One audit row, inside the transaction that made the change it describes.
 fn write_change(
     transaction: &rusqlite::Transaction<'_>,
@@ -2607,6 +2638,7 @@ pub use vouch::{Unproved, Vouch};
 pub(crate) mod outside;
 pub use outside::links::LinkRemoved;
 pub use outside::live::AdministratorLogin;
+pub use outside::login::{AnswersBefore, NewSession, OutsideLoggedIn, OutsideLogin};
 pub use outside::map::{GroupMap, MapLine, MapSet, MapVersion, MappedLine};
 pub use outside::{MAX_ISSUERS_WITH_LINES, MAX_LINES_OF_ISSUER};
 pub(crate) mod second_factor;

@@ -224,6 +224,17 @@ pub enum ClientAuth {
     Post,
 }
 
+/// Who gets an account at the first login at the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignUp {
+    /// A person in a group that a group of this server is mapped to.
+    Mapped,
+    /// Nobody: an admin links each account.
+    Off,
+    /// Each person that the provider lets in.
+    All,
+}
+
 /// The most octets of the unchanging id of a person at a provider, the `sub` (OpenID Connect Core section 2).
 pub const SUBJECT_MAX: usize = 255;
 /// The most octets of the id of a client.
