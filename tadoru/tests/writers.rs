@@ -2202,6 +2202,10 @@ const PART_WRITES: &[PartWrite] = &[
             ),
             ("crates/api/src/guard/tests.rs", "through ApiState::auth"),
             (
+                "crates/api/src/guard/wiped_tests.rs",
+                "through ApiState::auth: a test that makes the account of its caller",
+            ),
+            (
                 "crates/api/src/guard/zone_tests.rs",
                 "through ApiState::auth",
             ),
