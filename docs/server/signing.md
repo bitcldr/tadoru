@@ -76,6 +76,98 @@ and `expire_too_long` where the EXPIRE of the zone is too long. Keep the time cl
 This version does not change the key of a signed zone, and it does not change its `algorithm`, `split_keys`
 or `denial`. It also refuses a record with a TTL above 4 days.
 
+## Change the records of a signed zone
+
+A signed zone takes the same changes as any other zone: an update of a DNS client, a change in the console or
+the API, the record of a certificate order, and the removal of a record at its expiry time. A hand edit needs
+a freeze first.
+
+### What a change does
+
+The server does these steps in their order. The client gets the answer NOERROR only after the last one:
+
+1. It applies the change, and it makes new signatures for the sets of records that changed.
+2. It writes the whole signed zone to a file, and waits for the disk.
+3. It writes the change to the journal, which decides that the change is made.
+4. It serves the new version, with the next serial.
+5. It writes the result to the ledger.
+
+So no client sees a new record without its signature. A change that alters no record makes no new version.
+
+The answer SERVFAIL says that this update changed nothing, also where it comes late. If the server does not
+know the result, for example after a fault of the disk, it sends no answer. A secondary that forwards updates
+then answers SERVFAIL itself. In each case, send the same update again. An add of a record that is there
+already changes nothing and gets NOERROR.
+[Signing: `[signing]`](configuration.md#signing-signing) says what each fault does and how it ends.
+
+### What a change costs
+
+The cost grows with the size of the zone, and not with the size of the change. For each change, the server
+goes through all records of the zone and writes the whole signed zone. A zone with no signature writes only
+the change. A signed zone also waits for the disk more often: for the signed file and its directory, and then
+for the journal, the serial witness and the ledger. So one update takes longer, and a card or a disk that
+wears out gets more writes.
+
+To keep the cost low:
+
+- Send many records in one update. The server makes one version for all of them. One update holds at most
+  1,000 records.
+- Put names that change often into a zone of their own, for example the names of your DHCP server. A small
+  zone costs less for each change. If that zone is below the signed zone, first add its NS records to the
+  signed zone.
+
+If the signatures of a large zone take longer than a client waits, the client gets no answer, and the update
+is still made. The other zones go on in that time.
+
+### The checkpoint
+
+From time to time the server writes the changes in the journal into `records.zone`, as for any zone.
+[The checkpoint](zones.md#the-checkpoint) says when. The file then has your records alone, with a serial of
+their own. That serial is not the one that a query shows, because each new signature moves the served serial.
+Do not copy the served serial into the file. A checkpoint makes no signature, and it changes no answer.
+
+To make a checkpoint now, run the command while the server runs. With the server stopped, a signed zone takes
+no checkpoint:
+
+```bash
+tadoru zone checkpoint home-arpa
+```
+
+### Edit the file by hand
+
+Let the server run, and freeze the zone:
+
+```bash
+tadoru zone freeze home-arpa
+# Edit the files under zones/home-arpa/ in the configuration root.
+tadoru zone thaw home-arpa --serial-bump
+```
+
+The freeze waits for the updates that came before it. If the server still makes signatures for the zone, it
+refuses the freeze with code 409. Send it again.
+
+While the zone is frozen, it answers as before, and the server renews its signatures. It answers REFUSED to
+each update. You cannot end the signing before the thaw.
+
+The thaw signs your edit and serves it. The serial in the file must be ahead of the serial of the freeze,
+and `--serial-bump` moves it for you. A thaw with no edit keeps the served version, and it needs no
+`--serial-bump`.
+[Editing a zone that takes updates](zones.md#editing-a-zone-that-takes-updates) has the rest of the rules.
+
+### The limits
+
+- The server makes the DNSKEY, RRSIG, NSEC, NSEC3 and NSEC3PARAM records itself. An update that adds or
+  deletes one is REFUSED, and so is one with a record that a signed zone does not take, such as a TTL above 4
+  days.
+- The updates of one zone wait in their order, 64 at most. The server works on the updates of at most 8 signed
+  zones at once.
+- An update can set the serial of the zone. A serial that leaves too few serials for later signatures is
+  REFUSED. [An update that is refused](troubleshooting.md#an-update-that-is-refused) has the number.
+- The records that the server makes count against the room of all zones.
+  [Signing: `[signing]`](configuration.md#signing-signing) says how many names fit.
+- With a clock that the server does not trust, or with no key that reads, a signed zone takes no change. The
+  update gets SERVFAIL.
+
 ## Back up the keys
 
 A backup takes the key of each signed zone, sealed with your passphrase

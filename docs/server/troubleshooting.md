@@ -1347,10 +1347,15 @@ it. An update that changes nothing gets NOERROR too. The other answers:
 | NOTAUTH, with a TSIG error                                            | The update is signed, and its TSIG record did not pass: BADKEY for a key that this server does not hold, BADSIG for a wrong secret, BADTIME for a clock out of the fudge or a replay of the same octets. Add the key to this server, or fix the secret or the clock, and sign each retry again |
 | NXDOMAIN, YXDOMAIN, NXRRSET, YXRRSET                                  | A prerequisite of the update does not hold, and nothing changed                                                                                                                                                                                                                |
 
+A signed zone sends no answer to an update whose result the server does not know, or whose signatures
+take longer than the client waits. Send the same update again.
+[Change the records of a signed zone](signing.md#change-the-records-of-a-signed-zone) says more.
+
 SERVFAIL means the server did not finish the update: 64 updates of the zone were waiting already, or
-the update reached the deadline of its query, half a second past `resolution_deadline_ms`. The
-server can take an update just as its deadline passes, so a late SERVFAIL can come for an update
-that it applied. A checkpoint can also use that deadline. The server writes a zone into its file
+the update reached the deadline of its query, half a second past `resolution_deadline_ms`. In a
+zone with no signature, the server can take an update just as its deadline passes, so a late SERVFAIL
+can come for an update that it applied. In a signed zone, SERVFAIL always means that this update
+changed nothing. A checkpoint can also use that deadline. The server writes a zone into its file
 once the journal of the zone holds more than 1,000 transactions past its file, or more than 4 MiB of
 them. Each update that applies is one transaction. A large zone is written sooner: each transaction
 past its file counts the records of the zone after it, and the zone is written once that count passes
@@ -1375,7 +1380,7 @@ is an alias is one such case. These are others:
   it as two updates.
 - The update adds a record of a type that only signing a zone makes, such as RRSIG. Only a rule
   with `types = ["*"]` lets such an update reach this refusal. A rule that names the type
-  never loads.
+  never loads. In a signed zone, a deletion of such a record is refused too.
 - The update adds a DNAME above names that the zone already holds. This server holds no data below
   a DNAME owner. Delete the names below first, then add the DNAME.
 - The update adds an A or AAAA record at a name that holds an ANAME.

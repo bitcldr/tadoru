@@ -753,9 +753,14 @@ an update waits refuses that update.
 
 An update is applied whole or not at all. The answer repeats the zone section of the update and
 carries a response code. NOERROR means that the change is in the journal on the disk, and an update
-that changes nothing gets it too. Any other code means that nothing changed.
+that changes nothing gets it too. Any other code means that nothing changed. A late SERVFAIL is the one
+exception: in a zone with no signature, it can come for an update that the server applied.
 [Troubleshooting](troubleshooting.md) has the table of every code, what it means, and what
 to do about it.
+
+An update of a signed zone costs more, and it can end with no answer.
+[Change the records of a signed zone](signing.md#change-the-records-of-a-signed-zone) says why, and what
+to do.
 
 A sender that no rule names gets REFUSED, never NOTAUTH or code 18. So a stranger cannot learn which
 zones this server holds. A serial that the update did not set moves forward by itself, once for each
