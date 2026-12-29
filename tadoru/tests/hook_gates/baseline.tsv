@@ -1,3 +1,4 @@
+finding	a	crates/query-log/src/shares.rs	-	#[allow(unused_imports)] under test
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
@@ -416,6 +417,7 @@ finding	b	crates/query-log/src/flow.rs	send	a statement under cfg(test): shared.
 finding	b	crates/query-log/src/flow.rs	send	a statement under cfg(test): shared.let_in.run
 finding	b	crates/query-log/src/flow.rs	send	a statement under cfg(test): shared.refused.run
 finding	b	crates/query-log/src/flow/begin.rs	continue_after	a statement under cfg(test): if shared.idle.armed
+finding	b	crates/query-log/src/flow/begin.rs	continue_after	a statement under cfg(test): shared.clock.writer_waits
 finding	b	crates/query-log/src/flow/begin.rs	start	a statement under cfg(test): crate::rollup::bound_hooks::note_try
 finding	b	crates/query-log/src/flow/clock.rs	-	a field under cfg(any(test, all(debug_assertions, feature = "test-support"))): Manual
 finding	b	crates/query-log/src/flow/clock.rs	mono	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): Self::Manual
@@ -664,6 +666,9 @@ finding	b	crates/query-log/src/store.rs	steps	a statement under cfg(test): hooks
 finding	b	crates/query-log/src/store.rs	steps	a statement under cfg(test): hooks::run
 finding	b	crates/query-log/src/store.rs	steps	a statement under cfg(test): hooks::started
 finding	b	crates/query-log/src/store.rs	warn_of_the_old_store	a statement under cfg(test): hooks::warned
+finding	b	crates/query-log/src/testing.rs	-	a field under cfg(any(test, all(debug_assertions, feature = "test-support"))): _ticking: Ticking
+finding	b	crates/query-log/src/testing.rs	shown_soon_on_disk	a statement under cfg(any(test, all(debug_assertions, feature = "test-support"))): -
+finding	b	crates/query-log/src/testing.rs	shown_soon_on_disk	a statement under cfg(not(any(test, all(debug_assertions, feature = "test-support")))): ShownSoon
 finding	b	crates/resolver/src/alias_chain.rs	contains	a statement under cfg(test): tests::probed
 finding	b	crates/resolver/src/alias_chain.rs	insert	a statement under cfg(test): tests::probed
 finding	b	crates/resolver/src/alias_chain.rs	link_at	a statement under cfg(test): tests::rewrote
