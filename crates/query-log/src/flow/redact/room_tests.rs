@@ -824,67 +824,79 @@ fn at_the_admission() -> (Run, u64, u64) {
 /// newest file by name first, or every file that it can take in one step; the check of a rewrite
 /// refuses with no prune; an old target is protected for its own prune; a target that its own
 /// prune took counts as a failed rewrite; a prune that freed room says that the target went.
-#[test]
-fn a_full_half_lets_the_rewrites_of_a_purge_take_their_new_with_the_rollups_on() {
+///
+/// `first` and `second` are the sizes of January and of February, as shares of what the half leaves.
+fn a_full_half_lets_the_rewrites_take_their_new(first: (u64, u64), second: (u64, u64)) {
     let (january, february) = ((2027, 1), (2027, 2));
-    for (first, second) in [((15, 10), (25, 100)), ((35, 100), (42, 100))] {
-        let (run, exact, left) = at_the_admission();
-        let telemetry = run.telemetry();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let (jan, feb) = (
-            lists_of(january, left * first.0 / first.1),
-            lists_of(february, left * second.0 / second.1),
-        );
-        let old_target = first.0 < first.1;
-        run.flow().shared().redaction_hooks.before_month.every({
-            let (calls, telemetry) = (Arc::clone(&calls), telemetry.clone());
-            move || match calls.fetch_add(1, Ordering::AcqRel) {
-                0 => {
-                    std::fs::write(telemetry.join(month_path(2027, 1)), &jan).unwrap();
-                    if !old_target {
-                        std::fs::write(telemetry.join(month_path(2027, 2)), &feb).unwrap();
-                    }
-                }
-                1 if old_target => {
+    let (run, exact, left) = at_the_admission();
+    let telemetry = run.telemetry();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (jan, feb) = (
+        lists_of(january, left * first.0 / first.1),
+        lists_of(february, left * second.0 / second.1),
+    );
+    let old_target = first.0 < first.1;
+    run.flow().shared().redaction_hooks.before_month.every({
+        let (calls, telemetry) = (Arc::clone(&calls), telemetry.clone());
+        move || match calls.fetch_add(1, Ordering::AcqRel) {
+            0 => {
+                std::fs::write(telemetry.join(month_path(2027, 1)), &jan).unwrap();
+                if !old_target {
                     std::fs::write(telemetry.join(month_path(2027, 2)), &feb).unwrap();
                 }
-                _ => {}
             }
-        });
-        let ticket = purge(&run, "admin").unwrap();
-        open_gate(&run);
-        until_done(&run, ticket);
-        let keys = super::months_tests::daily_name_keys(&telemetry);
-        assert!(
-            keys.is_empty(),
-            "old target {old_target}: {} names",
-            keys.len()
-        );
-        let tree = tree_of(&run);
-        assert_eq!(
-            months(&tree).unwrap(),
-            [(2026, 12), february],
-            "old target {old_target}"
-        );
-        assert!(
-            blocks_of(&run, february) < 1 << 20,
-            "old target {old_target}"
-        );
-        assert_eq!(run.flow().health().rollups_from, Some((2026, 12)));
-        assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
-        let tries = run
-            .flow()
-            .shared()
-            .redaction_hooks
-            .tries
-            .lock()
-            .unwrap()
-            .clone();
-        assert!(tries.is_empty(), "old target {old_target}: {tries:?}");
-        assert!(used(&run) <= exact, "old target {old_target}");
-        let read = crate::rollup::read_month(&tree, 2027, 2).unwrap().unwrap();
-        assert!(!read.later && !read.unknown);
-    }
+            1 if old_target => {
+                std::fs::write(telemetry.join(month_path(2027, 2)), &feb).unwrap();
+            }
+            _ => {}
+        }
+    });
+    let ticket = purge(&run, "admin").unwrap();
+    open_gate(&run);
+    until_done(&run, ticket);
+    let keys = super::months_tests::daily_name_keys(&telemetry);
+    assert!(
+        keys.is_empty(),
+        "old target {old_target}: {} names",
+        keys.len()
+    );
+    let tree = tree_of(&run);
+    assert_eq!(
+        months(&tree).unwrap(),
+        [(2026, 12), february],
+        "old target {old_target}"
+    );
+    assert!(
+        blocks_of(&run, february) < 1 << 20,
+        "old target {old_target}"
+    );
+    assert_eq!(run.flow().health().rollups_from, Some((2026, 12)));
+    assert!(stalled(&run).is_none(), "{:?}", stalled(&run));
+    let tries = run
+        .flow()
+        .shared()
+        .redaction_hooks
+        .tries
+        .lock()
+        .unwrap()
+        .clone();
+    assert!(tries.is_empty(), "old target {old_target}: {tries:?}");
+    assert!(used(&run) <= exact, "old target {old_target}");
+    let read = crate::rollup::read_month(&tree, 2027, 2).unwrap().unwrap();
+    assert!(!read.later && !read.unknown);
+}
+
+/// [`a_full_half_lets_the_rewrites_take_their_new`], the first case: January goes whole.
+#[test]
+fn a_full_half_lets_the_rewrites_of_a_purge_take_their_new_with_the_rollups_on() {
+    a_full_half_lets_the_rewrites_take_their_new((15, 10), (25, 100));
+}
+
+/// [`a_full_half_lets_the_rewrites_take_their_new`], the second case: an old target goes for its own
+/// room.
+#[test]
+fn an_old_target_goes_for_its_own_room_in_a_full_half_with_the_rollups_on() {
+    a_full_half_lets_the_rewrites_take_their_new((35, 100), (42, 100));
 }
 
 /// Seals of names in December, the file of the newest seal, then a stop and a step of the wall
