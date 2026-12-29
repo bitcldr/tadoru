@@ -4748,6 +4748,42 @@
         "editUnknown": "The server gives an edit that this console does not know. Do nothing more at the parent zone, and use a newer console.",
         "editUnknownPrivate": "The server gives an edit that this console does not know. Do nothing more at your resolvers, and use a newer console."
       },
+      "changeKey": {
+        "open": {
+          "csk": "Change the key",
+          "ksk": "Change the key that signs the keys",
+          "zsk": "Change the key that signs the records"
+        },
+        "send": "Change the key",
+        "sending": "Changing",
+        "admin": {
+          "csk": "Only an administrator changes this key.",
+          "ksk": "Only an administrator changes the key that signs the keys."
+        },
+        "firstDs": "The first DS record of the zone still waits. A change of the key can start after that.",
+        "rsa": "The zone has an RSA key, and this server makes no RSA key. So the change cannot start here.",
+        "noFile": "The server cannot read the key file. Read its log.",
+        "makes": "The server makes a new key beside the old one.",
+        "days": "Both keys are in the zone for some days. This page shows each step.",
+        "alone": "The server does each step itself. Nobody changes the parent zone.",
+        "later": "Later, a person changes the DS record at the parent zone. This page says when.",
+        "laterPrivate": "Later, a person changes the trust anchor of each resolver that checks this zone. This page says when.",
+        "anchor": "If a resolver has the old key as a trust anchor, give it the new key before the last step.",
+        "notYet": "Do not give the new DS record to the parent zone yet.",
+        "notYetPrivate": "Do not give the new DS record to your resolvers yet.",
+        "started": "The key of {{name}} changes",
+        "partly": "The change started.",
+        "runs": "A change of the key runs already.",
+        "runsNow": "A key of this zone changes now. The tab \"Signing\" shows the steps.",
+        "changed": "Something changed since you read this, so nothing was done.",
+        "earlier": "An earlier try can have worked.",
+        "failed": "This change failed. Look at the keys of the zone before you start again.",
+        "lost": "The server cannot say how this ended. Read the log of the server.",
+        "unknown": "It is not known yet if this was done.",
+        "unread": "The server cannot say if it kept this change.",
+        "again": "\"Change the key\" sends the same request again, and it never makes a second key.",
+        "forbidden": "Your account cannot change this key."
+      },
       "keyInSteps": "The key of this zone changes. Follow the steps of that change before you give this key to anybody.",
       "keyNotSigning": "This key does not sign the zone. Do not give it to the parent zone.",
       "keyInPlace": "In place",
@@ -6347,7 +6383,7 @@
       "acme_certificate_key": "Each renewal of the certificate makes a new key.",
       "self_signed_key": "Stop the server, remove pki/self-signed/ from the state root, and start the server. A client that trusts the old key refuses the new one until you give it the new one.",
       "transfer_identity_key": "Make a new identity on This node, or with the command. Then give its new pin to each primary server.",
-      "zone_signing_keys": "Each zone has its own key. The page of a zone makes a new one only while the zone asks for no signature. It cannot change the key of a signed zone.",
+      "zone_signing_keys": "Each zone has its own key. The page of a zone makes a new one only while the zone asks for no signature. The tab \"Signing\" of a signed zone changes its key.",
       "setup_token": "The server deletes this file once an administrator exists. If the file is still there, remove setup-token from the state root, and restart the server."
     },
     "openPage": "Open {{page}}",

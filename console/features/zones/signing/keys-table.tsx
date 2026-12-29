@@ -1,5 +1,5 @@
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { useId, useMemo, useRef, useState } from "react"
+import { type ReactNode, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CopyArea } from "@/components/forms/copy-area"
@@ -25,7 +25,8 @@ const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, SigningKey>()
 
 // The keys of the zone in the order of the key file. A click on a row opens the key in the drawer.
-export function KeysTable({ rows }: { rows: readonly SigningKey[] }) {
+// `children` stand under the table.
+export function KeysTable({ rows, children }: { rows: readonly SigningKey[]; children?: ReactNode }) {
   const { t } = useTranslation()
   // The id of the open key, so a new read of the zone moves the open panel too, and a key that went
   // closes it.
@@ -96,6 +97,7 @@ export function KeysTable({ rows }: { rows: readonly SigningKey[] }) {
         columns={COLUMN_CLASS}
         opens={() => true}
       />
+      {children}
       <KeyPanel open={open} onClose={() => setOpenId(null)} finalFocus={() => opener.current} />
     </section>
   )

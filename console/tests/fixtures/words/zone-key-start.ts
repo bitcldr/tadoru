@@ -1,0 +1,46 @@
+// The words of "Change the key" on the tab "Signing" (features/zones/signing/change-key.ts). Each row is a key of
+// common.json and its English text. A change of a word changes this table and common.json together.
+export const ZONE_KEY_START_WORDS: readonly (readonly [string, string])[] = [
+  ["zones.signing.changeKey.open.csk", "Change the key"],
+  ["zones.signing.changeKey.open.ksk", "Change the key that signs the keys"],
+  ["zones.signing.changeKey.open.zsk", "Change the key that signs the records"],
+  ["zones.signing.changeKey.send", "Change the key"],
+  ["zones.signing.changeKey.sending", "Changing"],
+  ["zones.signing.changeKey.admin.csk", "Only an administrator changes this key."],
+  ["zones.signing.changeKey.admin.ksk", "Only an administrator changes the key that signs the keys."],
+  [
+    "zones.signing.changeKey.firstDs",
+    "The first DS record of the zone still waits. A change of the key can start after that.",
+  ],
+  [
+    "zones.signing.changeKey.rsa",
+    "The zone has an RSA key, and this server makes no RSA key. So the change cannot start here.",
+  ],
+  ["zones.signing.changeKey.noFile", "The server cannot read the key file. Read its log."],
+  ["zones.signing.changeKey.makes", "The server makes a new key beside the old one."],
+  ["zones.signing.changeKey.days", "Both keys are in the zone for some days. This page shows each step."],
+  ["zones.signing.changeKey.alone", "The server does each step itself. Nobody changes the parent zone."],
+  ["zones.signing.changeKey.later", "Later, a person changes the DS record at the parent zone. This page says when."],
+  [
+    "zones.signing.changeKey.laterPrivate",
+    "Later, a person changes the trust anchor of each resolver that checks this zone. This page says when.",
+  ],
+  [
+    "zones.signing.changeKey.anchor",
+    "If a resolver has the old key as a trust anchor, give it the new key before the last step.",
+  ],
+  ["zones.signing.changeKey.notYet", "Do not give the new DS record to the parent zone yet."],
+  ["zones.signing.changeKey.notYetPrivate", "Do not give the new DS record to your resolvers yet."],
+  ["zones.signing.changeKey.started", "The key of {{name}} changes"],
+  ["zones.signing.changeKey.partly", "The change started."],
+  ["zones.signing.changeKey.runs", "A change of the key runs already."],
+  ["zones.signing.changeKey.runsNow", 'A key of this zone changes now. The tab "Signing" shows the steps.'],
+  ["zones.signing.changeKey.changed", "Something changed since you read this, so nothing was done."],
+  ["zones.signing.changeKey.earlier", "An earlier try can have worked."],
+  ["zones.signing.changeKey.failed", "This change failed. Look at the keys of the zone before you start again."],
+  ["zones.signing.changeKey.lost", "The server cannot say how this ended. Read the log of the server."],
+  ["zones.signing.changeKey.unknown", "It is not known yet if this was done."],
+  ["zones.signing.changeKey.unread", "The server cannot say if it kept this change."],
+  ["zones.signing.changeKey.again", '"Change the key" sends the same request again, and it never makes a second key.'],
+  ["zones.signing.changeKey.forbidden", "Your account cannot change this key."],
+]

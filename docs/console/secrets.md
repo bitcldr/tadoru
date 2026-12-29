@@ -65,7 +65,7 @@ the host of the server.
 | Key of the ACME certificate         | Each renewal of the certificate makes a new key                                                                                                                               |
 | Key of the self-signed certificate  | With the server stopped, remove `pki/self-signed/`. The next start makes a new key                                                                                            |
 | Key of the transfer identity        | [This node](settings.md), or the command. Then give the new pin to each primary server                                                                                        |
-| Zone signing keys                   | [The page of the zone](zones.md#make-a-new-key), only while the zone asks for no signature                                                                                    |
+| Zone signing keys                   | The page of the zone: [Change the key](zones.md#change-the-key), or [a new one](zones.md#make-a-new-key) while the zone asks for no signature                                 |
 | Setup token                         | Remove the file `setup-token`, then restart the server                                                                                                                        |
 
 The key of the ACME account signs its own change, so the panel gives the command only for a key that is

@@ -35,8 +35,11 @@ import {
   type OverrideDone,
   type OverrideShown,
   readZoneSigning,
+  type RolloverStartAsked,
+  type RolloverStartedRow,
   type SigningAsked,
   signingRetryMs,
+  startKeyChange,
   takeOverride,
   type SigningTurnedOn,
   turnSigningOn,
@@ -205,6 +208,32 @@ export function signChange(id: string, send?: typeof fetch) {
     onSuccess: (
       outcome: SentOutcome<SigningTurnedOn>,
       { settle }: SignSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (outcome.kind === "aborted") return
+      if (settle(outcome) && apply) void apply({ kind: "zone", id })
+    },
+  }
+}
+
+// One send of "Change the key", as a send of "Sign zone". Each answer reads the zone again, so `settle` says only
+// whether the page is still there.
+export type KeyChangeSend = {
+  body: RolloverStartAsked
+  key: string
+  signal?: AbortSignal
+  settle: (outcome: SentOutcome<RolloverStartedRow>) => boolean
+}
+
+export function keyChangeStart(id: string, send?: typeof fetch) {
+  return {
+    mutationFn: ({ body, key, signal }: KeyChangeSend) =>
+      sendKeyed((guard) => startKeyChange(id, body, guard, send), undefined, key, { signal }),
+    gcTime: 0,
+    onMutate: (_send: KeyChangeSend, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<RolloverStartedRow>,
+      { settle }: KeyChangeSend,
       apply: ReturnType<typeof startChange> | undefined,
     ) => {
       if (outcome.kind === "aborted") return

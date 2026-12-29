@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { useUnsaved } from "@/contexts/unsaved"
 import { PanelWord } from "@/features/zones/panel-parts"
 import type { SigningRead } from "@/features/zones/reads"
+import { ChangeKey } from "@/features/zones/signing/change-key-drawer"
 import { canDecide, DECIDE_WORDS, type HeldDecision } from "@/features/zones/signing/decide"
 import { DecideDrawer } from "@/features/zones/signing/decide-drawer"
 import { DsRecord } from "@/features/zones/signing/ds-record"
@@ -48,6 +49,8 @@ type SigningTabProps = {
   enabled: boolean
   // Whether the account can change the settings of the zone, and so sign it.
   changes: boolean
+  // Whether the account can change this zone, and so its key that signs the records.
+  writes: boolean
   // Whether the zone is frozen, so it takes no change.
   frozen: boolean
   // The tag of the read of the zone, which "Stop signing" sends.
@@ -59,7 +62,7 @@ type SigningTabProps = {
 
 // The tab "Signing" of a primary zone: how far its signing is, what needs a look, its serials, its DS
 // records and its keys. Each account that can view the zone sees all of it. "Sign zone" and "Stop signing" are
-// there for one that can change the zone. The page reads it when the tab opens.
+// there for one that can change the zone, and "Change the key" for one that can change that key. The page reads it when the tab opens.
 export function SigningTab({
   read,
   problem,
@@ -68,6 +71,7 @@ export function SigningTab({
   decides,
   enabled,
   changes,
+  writes,
   frozen,
   tag,
   zone,
@@ -181,7 +185,17 @@ export function SigningTab({
       {records.map((record) => (
         <DsRecord key={record.id} record={record} one={signing.ds.length === 1} />
       ))}
-      {keys.length === 0 ? null : <KeysTable rows={keys} />}
+      {keys.length === 0 ? null : (
+        <KeysTable rows={keys}>
+          <ChangeKey
+            signing={signing}
+            context={{ changes: writes, decides, frozen, enabled }}
+            zone={zone}
+            name={name}
+            reading={busy}
+          />
+        </KeysTable>
+      )}
       <SignDrawer
         open={signs}
         onClose={() => setSigns(false)}

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { readZoneSigning, signingRetryMs, turnSigningOn } from "../../../lib/api/zone-signing.ts"
+import { readZoneSigning, signingRetryMs, startKeyChange, turnSigningOn } from "../../../lib/api/zone-signing.ts"
 import { json, stubFetch } from "../../helpers.ts"
 
 const BUSY: Problem = { type: "/problems/signing-busy", title: "Busy", status: 503, retry_after: 3 }
@@ -32,6 +32,19 @@ test("Sign zone sends the body and the key to the route of the zone, and no If-M
   assert.equal(calls[0]?.url, "/api/zones/home/signing")
   const headers = new Headers(calls[0]?.init?.headers)
   assert.equal(calls[0]?.init?.method, "PUT")
+  assert.equal(headers.get("idempotency-key"), "k1")
+  assert.equal(headers.has("if-match"), false)
+  assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), body)
+})
+
+test("Change the key sends the body and the key to the route of the change, and no If-Match", async () => {
+  const { calls, send } = stubFetch(() => json({ tag: 9 }))
+  const body = { role: "csk", key_file: "a".repeat(32) } as const
+  const result = await startKeyChange("home", body, { idempotencyKey: "k1" }, send)
+  assert.equal(result.ok, true)
+  assert.equal(calls[0]?.url, "/api/zones/home/signing/rollover")
+  const headers = new Headers(calls[0]?.init?.headers)
+  assert.equal(calls[0]?.init?.method, "POST")
   assert.equal(headers.get("idempotency-key"), "k1")
   assert.equal(headers.has("if-match"), false)
   assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), body)

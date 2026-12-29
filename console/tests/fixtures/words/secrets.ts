@@ -134,7 +134,7 @@ export const SECRETS_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "secrets.how.zone_signing_keys",
-    "Each zone has its own key. The page of a zone makes a new one only while the zone asks for no signature. It cannot change the key of a signed zone.",
+    'Each zone has its own key. The page of a zone makes a new one only while the zone asks for no signature. The tab "Signing" of a signed zone changes its key.',
   ],
   [
     "secrets.how.setup_token",

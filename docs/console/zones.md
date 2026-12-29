@@ -1721,12 +1721,36 @@ its record stays at "Do not add the DS record yet". Make sure that each server h
 days. Then open "Compare with the parent zone", select the box, and give the record to your resolvers. [Signed
 zones](../server/signing.md) has more about both.
 
+### Change the key
+
+A new key takes the place of an old one, for example because somebody can know the old one. "Change the key" stands
+under the table "Keys" of a zone that is signed, while no key changes. A zone with two keys has one button for each:
+"Change the key that signs the keys" and "Change the key that signs the records".
+
+If the zone has one key, or for the key that signs the keys, only an administrator has the button, because the parent
+zone names that key. For the key that signs the records, each account that can change the zone has it. If the key
+cannot change now, a line in the place of the button says why:
+
+- The zone is turned off or frozen.
+- The first DS record of the zone still waits. Wait until its section says that it can go to the parent zone.
+- The zone has an RSA key. This server makes no such key.
+- The server cannot read the key file. Read its log.
+
+The form says what comes. Click "Change the key" in it, and the server makes a new key beside the old one. Do not
+give the new DS record to the parent zone yet. If a resolver has the old key as a trust anchor, give it the new key
+before the last step.
+
+If the form says "The change started." with a reason, the change goes on, but the server could not make the first
+version with the new key at once. If it says "It is not known yet if this was done.", click "Change the key" again.
+This sends the same request, and it never makes a second key. If you close the form instead, the tab shows whether a
+key changes.
+
 ### The key changes
 
 A signed zone gets a new key in steps, so that no resolver refuses it on the way. While a key changes, the block "The
-key changes" stands above the DS records. Each account that can view the zone sees it. The console cannot start a
-change yet, and it has no button that says which key stays. The
-[routes of the API](../server/api.md#post-apizonesidsigningrollover) do both.
+key changes" stands above the DS records. Each account that can view the zone sees it. The console has no
+button yet that says which key stays. A [route of the
+API](../server/api.md#post-apizonesidsigningrollovercancel) does that.
 
 The first line names the key that comes and the key that goes. Under it stand the steps. "Now:" is before the
 step of now, and "Done:" before each step that the server knows to be done. A step before the present one with no

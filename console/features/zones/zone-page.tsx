@@ -474,6 +474,7 @@ function ZoneBody({ id }: { id: string }) {
         decides={rightsOf(session).admin}
         enabled={zone.data.enabled}
         changes={rights.settings}
+        writes={rights.write}
         frozen={zone.data.state === "frozen"}
         tag={zone.etag}
         zone={id}

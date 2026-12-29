@@ -1,7 +1,13 @@
 // The route of the signing of one zone. The answer has the public part of each key alone.
 // The client sends the forgery token. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
-import { checkSigningOverride, decideSigningOverride, show, turnSigningOn as turnOn } from "./gen/sdk.gen.ts"
+import {
+  checkSigningOverride,
+  decideSigningOverride,
+  show,
+  startRollover,
+  turnSigningOn as turnOn,
+} from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
 import type { Problem } from "./problem.ts"
 import type { KeyGuard } from "./settings.ts"
@@ -30,6 +36,8 @@ export type OverrideShown = Gen.OverrideShown
 export type OverrideWayShown = Gen.OverrideWayShown
 export type SigningTurnedOn = Gen.SigningTurnedOn
 export type SigningKeyOutcome = Gen.SigningKeyOutcome
+export type RolloverStartAsked = Gen.RolloverStartAsked
+export type RolloverStartedRow = Gen.RolloverStartedRow
 
 // The state of the signing of a zone, its public keys and its DS records.
 export function readZoneSigning(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneSigning>> {
@@ -46,6 +54,20 @@ export function turnSigningOn(
   send?: typeof fetch,
 ): Promise<Result<SigningTurnedOn>> {
   return call(turnOn({ path: { id }, body, headers: { "idempotency-key": idempotencyKey }, signal, fetch: send }))
+}
+
+// Starts the change of a key of a signed zone: the server makes a new key beside the old one. The mark `key_file` of
+// the body is the one that the person saw, so the route takes no If-Match and a repeat never makes a second key. A
+// 200 with `problem` is a change that runs, with no first version yet.
+export function startKeyChange(
+  id: string,
+  body: RolloverStartAsked,
+  { idempotencyKey, signal }: KeyGuard,
+  send?: typeof fetch,
+): Promise<Result<RolloverStartedRow>> {
+  return call(
+    startRollover({ path: { id }, body, headers: { "idempotency-key": idempotencyKey }, signal, fetch: send }),
+  )
 }
 
 // What stands at a held or signed name, and each way that an administrator can take. It changes nothing. Each
