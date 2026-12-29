@@ -131,7 +131,7 @@ function waitView(signing: ZoneSigning, ds: DsRow, now: number, isOther: boolean
   const look = wait?.last_look
   const isServers = reason === "servers"
   const hasEnded = ds.state === "add_now" && !isOther && isEnded(signing, now)
-  const before = [line(hasEnded ? phrase("ended") : reasonOf(reason, signing.state, look))]
+  const before = [line(hasEnded ? phrase("ended") : reasonOf(reason, signing, look))]
   const spent = progress(wait, lang)
   // The time stands still only while a server does not show the signatures.
   const stands = isServers && !(look !== undefined && isClean(look))
@@ -162,7 +162,9 @@ const PRIVATE_WAIT_SECONDS = (7 * DAY_MS) / SECOND_MS
 
 // Why a record waits. With the reason `servers`, the last look can be absent, or it can have found nothing
 // wrong. A zone with a key and no signature needs a signature, and no correction.
-function reasonOf(reason: string, state: string, look: LastLookRow | undefined): Phrase {
+function reasonOf(reason: string, { state, rollover }: ZoneSigning, look: LastLookRow | undefined): Phrase {
+  // The steps of a ZSK say nothing about a DS record, so the text does not send to them.
+  if (reason === "key_change" && rollover?.role === "zsk") return phrase("zskChange")
   if (reason === "servers" && look === undefined) return phrase("noLook")
   if (reason === "servers" && look !== undefined && isClean(look)) return phrase("nextLook")
   if (reason === "not_served" && state === "key_ready") return phrase("signFirst")

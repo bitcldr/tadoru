@@ -229,11 +229,12 @@ test("no step is the present one where the server does not say what comes", () =
 })
 
 test("each step before the present one is done, but for one with something open", () => {
-  assert.deepEqual(marks(view({ next: "last_step" })), ["done", "done", "done", "now"])
+  assert.deepEqual(marks(view({ next: "last_step", waits: [over("ds")] })), ["done", "done", "done", "now"])
   assert.deepEqual(marks(view({ next: "waits", waits: [wait("ds")] })), ["done", "done", "now", null])
-  // The server can take the new key away while the old one still waits. The parent never named the new one then.
+  // The server can take the new key away while the old one still waits. It gives no edit before that wait is over, so
+  // nobody can say that the parent zone names the old key alone.
   const early = view({ goal: "cancel", next: "last_step", waits: [over("ds"), wait("old_key")] })
-  assert.deepEqual(marks(early), [null, "done", "done", "now"])
+  assert.deepEqual(marks(early), [null, null, "done", "now"])
   const needs = view({
     next: "last_step",
     waits: [over("ds")],
@@ -241,6 +242,36 @@ test("each step before the present one is done, but for one with something open"
   })
   assert.deepEqual(marks(needs), ["done", null, "done", "now"])
   assert.deepEqual(kinds(needs.edits), ["add"])
+})
+
+test("the step of the parent zone is done only where the wait for the DS record that goes counts or is over", () => {
+  // A server of the parent that is silent, that nobody can judge or that has too many records gets no edit. It can
+  // still have the old record.
+  for (const role of ["csk", "ksk"]) {
+    for (const reason of ["too_many", "silent", "unjudged"]) {
+      const shown = view({
+        role,
+        next: "waits",
+        waits: [wait("ds", { running: false }), over("dnskey")],
+        missing: [missing("parent", reason, { server: "198.51.100.7:53" })],
+      })
+      assert.deepEqual(marks(shown), ["done", null, "now", null], reason)
+    }
+    // The row of that server can be one that this account does not see.
+    const hidden = view({ role, next: "waits", waits: [wait("ds", { running: false }), over("dnskey")], hidden: 1 })
+    assert.deepEqual(marks(hidden), ["done", null, "now", null])
+    assert.deepEqual(marks(view({ role, next: "last_step" })), ["done", null, "done", "now"])
+  }
+})
+
+test("an edit that the console does not know leaves no step as the one of now", () => {
+  const later: Edits["steps"][number] = { action: laterWord("replace"), records: [OLD_DS] }
+  const add: Edits["steps"][number] = { action: "add", records: [NEW_DS] }
+  for (const steps of [[later], [add, later], [{ action: "withdraw", records: [OLD_DS] }]] as Edits["steps"][]) {
+    const shown = view({ next: "parent", waits: [wait("ds")], parent_edits: edits({ steps }) })
+    assert.deepEqual(marks(shown), ["done", null, null, null])
+    assert.match(said(shown), /Do nothing more at the parent zone/)
+  }
 })
 
 test("a goal, a job or a stage that nobody knows gives no steps", () => {
@@ -288,6 +319,37 @@ test("without a look of now, nobody changes the parent zone", () => {
   assert.doesNotMatch(stopped, /within an hour/)
 })
 
+test("each state with no edit to trust says once to leave the parent zone alone", () => {
+  const unseen = { look: "none", looked_at: undefined } as const
+  const cases: [string, Partial<Rollover>, Partial<ZoneSigning>?][] = [
+    ["after a restore, before the first look", { ...unseen, goal: undefined, next: "goal" }],
+    ["right after a choice", { ...unseen, goal: "cancel" }],
+    ["after a restart", { ...unseen, goal: "finish" }],
+    ["an older look", { look: "none" }],
+    ["no look any more", { look: "stopped" }],
+    ["no look any more, and no goal", { look: "stopped", goal: undefined, next: "goal" }],
+    ["no goal", { goal: undefined, next: "goal" }],
+    ["a version that is not there", { next: "version" }],
+    ["a version that is not there, and no look", { ...unseen, next: "version" }],
+    ["a step that the server cannot read", { ...unseen, seen: undefined, goal: undefined }],
+    ["a held zone", {}, { state: "held" }],
+    ["a stopped zone with no look", { ...unseen }, { state: "stopped" }],
+  ]
+  for (const [name, parts, more] of cases) {
+    for (const [parent_kind, words] of [
+      ["public", "Do not change the DS records at the parent zone before that."],
+      ["local_use", "Do not change the trust anchors of your resolvers before that."],
+    ] as const) {
+      const lines = texts(view(parts, { ...more, parent_kind }).lines)
+      assert.equal(lines.filter((one) => one === words).length, 1, `${name}, ${parent_kind}`)
+      // "Before that" is about the line right before it.
+      assert.ok(lines.indexOf(words) > 0, name)
+      assert.doesNotMatch(lines[lines.indexOf(words) - 1] ?? "", /^The last look at the servers ended/, name)
+    }
+  }
+  assert.doesNotMatch(said(view()), /before that/)
+})
+
 test("a ZSK never speaks of the parent zone, also where the server sends an edit", () => {
   for (const look of ["now", "none", "stopped"] as const) {
     for (const goal of ["finish", "cancel"] as const) {
@@ -310,6 +372,7 @@ test("a zone that is not served signed says first that its state has to be right
   assert.deepEqual(lines, [
     ["This step is due, but the last tries failed. Read the log of the server.", "crimson"],
     ["The change stands still. Correct the state of the zone first.", "crimson"],
+    ["Do not change the DS records at the parent zone before that.", "crimson"],
   ])
 })
 
@@ -317,6 +380,8 @@ test("a step that the server cannot read says so, and names no choice", () => {
   const shown = view({ seen: undefined, goal: undefined, look: "none", looked_at: undefined })
   assert.match(said(shown), /cannot read how far this change is/)
   assert.doesNotMatch(said(shown), /nobody chose|Choose which key/)
+  // Another look does not make the step readable.
+  assert.doesNotMatch(said(shown), /within an hour|says what comes next/)
 })
 
 test("a wait says how much of its time went by", () => {
@@ -561,6 +626,48 @@ test("the work by hand names the key that goes, and no tag where the server show
   assert.match(byHand(undefined), /a record of the key that goes/)
 })
 
+test("two keys with one tag: no text tells them apart by the tag, and the record to keep is named", () => {
+  const keys = [key(OLD, "csk", "active"), { ...key(OLD, "csk", "incoming"), dnskey: "257 3 13 other" }]
+  for (const goal of ["finish", "cancel"] as const) {
+    const shown = view({ goal, next: "parent", parent_edits: edits({ look_at_set: true }) }, { keys })
+    assert.equal(text(shown.head), "A key of this zone changes.")
+    assert.doesNotMatch(said(shown), /the key 4711/)
+    const last = shown.edits?.items.flatMap((item) => (item.kind === "look" ? texts(item.notes) : [])).at(-1)
+    assert.equal(
+      last,
+      "Last, delete the records of the key that goes in the digest type of this record. Keep the record above.",
+    )
+  }
+  assert.equal(text(view({ goal: undefined, next: "goal" }, { keys }).head), "A key of this zone changes.")
+  assert.match(
+    said(view({ next: "parent", parent_edits: edits({ look_at_set: true }) })),
+    /records of the key 4711 in the digest type of this record\. Keep the record above\./,
+  )
+})
+
+test("where no look reaches a public parent zone, the page says that an administrator can state the change", () => {
+  const STATE = "If this server still cannot see the parent zone then, an administrator has to state the change."
+  const at = (parent_seen: boolean, can: Rollover["can"], parent_kind: ZoneSigning["parent_kind"] = "public") =>
+    said(
+      view(
+        { next: "parent", can, waits: [wait("ds", { running: false })], parent_edits: edits({ parent_seen }) },
+        { parent_kind },
+      ),
+    )
+  const unseen = at(false, ["cancel", "confirm_parent"])
+  assert.ok(unseen.includes(`within an hour.\n`) && unseen.includes(STATE))
+  assert.match(unseen, /still until each server confirms it, or until an administrator states the change\./)
+  for (const shown of [
+    at(true, ["confirm_parent"]),
+    at(false, ["cancel"]),
+    at(false, ["confirm_parent"], "routed"),
+    at(false, ["confirm_parent"], "local_use"),
+  ]) {
+    assert.ok(!shown.includes(STATE))
+    assert.doesNotMatch(shown, /or until an administrator/)
+  }
+})
+
 test("the edits send a person who stops the signing to the steps of the stop", () => {
   for (const parent_kind of ["public", "routed", "local_use"] as const) {
     const before = view({ next: "parent", parent_edits: edits() }, { parent_kind }).edits?.before ?? []
@@ -645,6 +752,9 @@ test("a DS record that waits for the change has no section of its own", () => {
   const waits = ds({ wait: { reason: "key_change" } })
   assert.equal(isInKeyChange(zone(), waits), true)
   assert.equal(isInKeyChange({ ...zone(), rollover: undefined }, waits), false)
+  assert.equal(isInKeyChange(zone({ role: "ksk" }), waits), true)
+  // The steps of a ZSK name no parent zone, so the record of the KSK keeps its section.
+  assert.equal(isInKeyChange(zone({ role: "zsk", stage: "published" }), waits), false)
   assert.equal(isInKeyChange(zone(), ds({ wait: { reason: "caches" } })), false)
   assert.equal(isInKeyChange(zone(), ds({ state: "add_now" })), false)
 })

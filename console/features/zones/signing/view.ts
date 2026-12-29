@@ -239,9 +239,9 @@ export function canGo(signing: ZoneSigning, { state, tag }: DsRow, now: number):
 }
 
 // Whether the steps of a key change say what to do with a DS record. A text of its own says that the record must
-// wait, and the step of now can ask for that same record.
+// wait, and the step of now can ask for that same record. The steps of a ZSK name no DS record.
 export const isInKeyChange = ({ rollover }: ZoneSigning, { wait }: DsRow) =>
-  rollover !== undefined && wait?.reason === "key_change"
+  rollover !== undefined && rollover.role !== "zsk" && wait?.reason === "key_change"
 
 // Two keys can have one tag, so each DS record of the tag must be free to go.
 function keyUse(key: ZoneKeyRow, signing: ZoneSigning, isOther: boolean, now: number): KeyUse {

@@ -130,6 +130,21 @@ test("a DS record that is not in the change keeps its section, and says which ke
   assert.equal(screen.getAllByText(words("zones.signing.ds.ofKey", { tag: "7" })).length, 1)
 })
 
+test("while a ZSK changes, a DS record that waits for it keeps its section, and the panel says to wait", async () => {
+  const user = userEvent.setup()
+  const zsk = { role: "zsk", stage: "published", next: "waits", parent_edits: undefined }
+  const keys = [key(4711, "active", "zsk"), key(60485, "incoming", "zsk"), key(7, "active", "ksk")]
+  open([changing(zsk, { keys, ds: [waits(7, "7 13 2 DD")] })])
+  await block()
+  assert.equal(screen.getAllByRole("heading", { name: words("zones.signing.ds.titleWait") }).length, 1)
+  assert.equal(screen.getAllByText(words("zones.signing.ds.zskChange")).length, 1)
+  assert.equal(screen.getAllByText(words("zones.signing.ds.leave")).length, 1)
+  await user.click(screen.getByRole("button", { name: words("zones.signing.openKey", { tag: "7" }) }))
+  const drawer = within(await screen.findByRole("dialog"))
+  assert.equal(drawer.getAllByText(words("zones.signing.keyWait")).length, 1)
+  assert.equal(drawer.queryAllByText(words("zones.signing.keyInSteps")).length, 0)
+})
+
 test("the edits stand in the order of the server, and only the record to add has Copy", async () => {
   const user = userEvent.setup()
   open([changing()])
@@ -252,6 +267,8 @@ test("the panel of a key that changes sends to the steps and has no Copy", async
   await user.click(await screen.findByRole("button", { name: words("zones.signing.openKey", { tag: "60485" }) }))
   const drawer = within(await screen.findByRole("dialog"))
   assert.equal(drawer.getAllByText(words("zones.signing.keyInSteps")).length, 1)
+  // A name of local use has the same panel, and no parent zone.
+  assert.doesNotMatch(words("zones.signing.keyInSteps"), /parent/)
   assert.equal(drawer.queryAllByText(words("zones.signing.keyWait")).length, 0)
   assert.equal(drawer.queryAllByRole("button", { name: words("yourAccount.copy") }).length, 0)
 })

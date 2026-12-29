@@ -36,8 +36,15 @@ export type KeyWait = { id: string; lines: Phrase[] }
 export type MissingView = { causes: Phrase[]; servers: MissingServer[]; notes: Phrase[] }
 export type MissingServer = { id: string; server: string | null; origin: Phrase; answer: Phrase }
 
-// What a person does at the parent zone, one item after the other. Only a record to add can be copied.
-export type EditsView = { title: Phrase; before: SigningLine[]; items: EditItem[]; after: SigningLine[] }
+// What a person does at the parent zone, one item after the other. Only a record to add can be copied. `isWhole` is
+// false where the list ends at an edit that the console does not know.
+export type EditsView = {
+  title: Phrase
+  before: SigningLine[]
+  items: EditItem[]
+  after: SigningLine[]
+  isWhole: boolean
+}
 
 // A DS record: its data, the four values that a registrar asks for, and the whole line.
 export type EditRecord = { data: string; parts: DsParts | null; text: string }
@@ -82,6 +89,11 @@ type Said = (key: string, values?: Phrase["values"]) => Phrase
 // person then has to state what stands there.
 const asksParent = ({ parent_kind: kind }: ZoneSigning) => kind !== "local_use" && kind !== "routed"
 
+// Whether no server of the parent answered and an administrator can state what stands there. The next look can
+// find the same silence.
+const isUnseen = ({ parent_edits: edits, can }: Rollover) =>
+  edits?.parent_seen === false && can.includes("confirm_parent")
+
 const saidOf =
   ({ parent_kind: kind }: ZoneSigning): Said =>
   (key, values) =>
@@ -92,16 +104,17 @@ export function keyChange(signing: ZoneSigning, { frozen, lang }: KeyChangeConte
   if (rollover === undefined) return null
   const said = saidOf(signing)
   const isParent = rollover.role !== "zsk"
+  const edits = isParent && rollover.parent_edits ? editsOf(signing, rollover, rollover.parent_edits, said) : null
   return {
     head: headOf(signing, rollover),
     chosen: rollover.goal_since === undefined ? null : phrase("chosen", { at: timeOf(rollover.goal_since) }),
-    steps: stepsOf(rollover, said),
+    steps: stepsOf(rollover, said, edits === null || edits.isWhole),
     lines: linesOf(signing, rollover, frozen, isParent ? said : null),
     waits: (rollover.waits ?? []).map((wait, index) =>
       waitOf(wait, index, rollover, { frozen, lang, said, asked: asksParent(signing) }),
     ),
     missing: missingOf(rollover, said),
-    edits: isParent && rollover.parent_edits ? editsOf(signing, rollover, rollover.parent_edits, said) : null,
+    edits,
   }
 }
 
@@ -121,7 +134,7 @@ function tagsOf({ keys }: ZoneSigning, { role }: Rollover): { old: number; new: 
 
 function headOf(signing: ZoneSigning, rollover: Rollover): Phrase {
   const tags = tagsOf(signing, rollover)
-  if (tags === null) return phrase("headNoTags")
+  if (tags === null || tags.old === tags.new) return phrase("headNoTags")
   const { goal, seen } = rollover
   if (goal === "finish") return phrase("headFinish", tags)
   if (goal === "cancel") return phrase("headCancel", tags)
@@ -151,32 +164,46 @@ function presentOf(rollover: Rollover): number | null {
   return isOpen("ds", "signature") ? 3 : null
 }
 
-function stepsOf(rollover: Rollover, said: Said): KeyStep[] {
+// `isClear` is false where a line says to do nothing more at the parent zone, so no step is the one of now.
+function stepsOf(rollover: Rollover, said: Said, isClear: boolean): KeyStep[] {
   const { role, stage } = rollover
   const goal = goalOf(rollover)
   if (goal === null || !isRole(role) || !Object.hasOwn(STAGES, stage)) return []
   const present = presentOf(rollover)
-  // The server can do the last step while the old key still waits, or while the parent still needs a record.
-  const isWaiting = (rollover.waits ?? []).some(({ kind, over }) => kind === "old_key" && !over)
+  // The server can do the last step while the old key still waits, or while the parent still needs a record. It also
+  // gives no edit where a server of the parent does not answer. So the step of the parent is done only where the wait
+  // for the DS record that goes counts or is over.
+  const { waits = [], parent_edits: needed } = rollover
+  const isWaiting = waits.some(({ kind, over }) => kind === "old_key" && !over)
+  const isRight = waits.some(({ kind, over, running }) => kind === "ds" && (over || running))
   const isOpen = (step: number) =>
-    role !== "zsk" && ((step === 1 && isWaiting) || (step === PARENT_STEP && rollover.parent_edits !== undefined))
+    role !== "zsk" && (isWaiting ? step <= PARENT_STEP : step === PARENT_STEP && (needed !== undefined || !isRight))
   return STEPS[role][goal].map((key, index) => {
     const step = index + 1
     const isDone = present !== null && step < present && !isOpen(step)
     const isOfParent = key.startsWith("parent") || key.startsWith("ds")
     return {
       text: isOfParent ? said(`step.${key}`) : phrase(`step.${key}`),
-      mark: step === present ? "now" : isDone ? "done" : null,
+      mark: step === present && isClear ? "now" : isDone ? "done" : null,
     }
   })
 }
 
-// What stands, and then what comes. `said` is null for a key that no DS record names.
+// What stands, and then what comes. `said` is null for a key that no DS record names. For each other key, one line
+// keeps a person from the parent zone wherever the server gives no edit to trust: "before that" is about the line
+// over it.
 function linesOf({ state }: ZoneSigning, rollover: Rollover, frozen: boolean, said: Said | null): SigningLine[] {
   const { role, stage, goal, next, seen, look, looked_at: lookedAt, failing } = rollover
   const lines: SigningLine[] = []
   if (failing) lines.push(line(phrase("failing"), "crimson"))
-  if (state !== "signed") return [...lines, line(phrase("notSigned"), "crimson")]
+  const leave = (tone: SigningLine["tone"]) => {
+    if (said !== null) lines.push(line(said("leaveParent"), tone))
+  }
+  if (state !== "signed") {
+    lines.push(line(phrase("notSigned"), "crimson"))
+    leave("crimson")
+    return lines
+  }
   if (seen === undefined) lines.push(line(phrase("unread"), "crimson"))
   const later = [
     [role, isRole(role)],
@@ -187,19 +214,18 @@ function linesOf({ state }: ZoneSigning, rollover: Rollover, frozen: boolean, sa
   if (unknown !== undefined) lines.push(line(phrase("unknown", { word: String(unknown[0]) }), "ochre"))
   if (frozen) lines.push(line(phrase("frozen"), "ochre"))
   if (next === "version") lines.push(line(phrase("version")))
-  if (next === "goal") {
-    lines.push(line(phrase("goal"), "ochre"))
-    if (said !== null && look === "now") lines.push(line(said("leaveParent"), "ochre"))
-  }
+  if (next === "goal") lines.push(line(phrase("goal"), "ochre"))
+  if (look === "now" && (next === "goal" || next === "version")) leave("ochre")
   if (look === "stopped") {
     lines.push(line(phrase("lookStopped"), "crimson"))
-    if (said !== null) lines.push(line(said("leaveParent"), "crimson"))
+    leave("crimson")
   } else if (look === "now") {
     if (lookedAt !== undefined) lines.push(line(phrase("lookNow", { at: timeOf(lookedAt) })))
   } else {
-    const isOld = lookedAt !== undefined
-    lines.push(line(isOld ? phrase("lookOld", { at: timeOf(lookedAt) }) : phrase("lookNone")))
-    if (isOld && said !== null) lines.push(line(said("leaveParent"), "ochre"))
+    if (lookedAt !== undefined) lines.push(line(phrase("lookOld", { at: timeOf(lookedAt) })))
+    // The next look does not help where the server cannot read the change.
+    else if (seen !== undefined) lines.push(line(phrase("lookNone")))
+    leave("ochre")
   }
   return lines
 }
@@ -208,12 +234,8 @@ const WAITS = { dnskey: true, signature: true, ds: true, old_key: true } satisfi
 
 type WaitContext = KeyChangeContext & { said: Said; asked: boolean }
 
-function waitOf(
-  wait: Wait,
-  index: number,
-  { look, role }: Rollover,
-  { frozen, lang, said, asked }: WaitContext,
-): KeyWait {
+function waitOf(wait: Wait, index: number, rollover: Rollover, { frozen, lang, said, asked }: WaitContext): KeyWait {
+  const { look, role } = rollover
   const { kind, over, running, proved_seconds: proved, needed_seconds: needed } = wait
   const spent = progress(wait, lang)
   const name = Object.hasOwn(WAITS, kind) ? kind : "other"
@@ -222,7 +244,8 @@ function waitOf(
   if (!over) {
     // Of an older look, nobody can say that the time counts or that it stands still.
     if (proved < needed && look === "now" && !running && !frozen) {
-      lines.push(kind === "ds" && !asked ? said("waitStated") : phrase("waitStands"))
+      if (kind === "ds" && !asked) lines.push(said("waitStated"))
+      else lines.push(phrase(kind === "ds" && isUnseen(rollover) ? "waitStandsUnseen" : "waitStands"))
     }
     if (proved >= needed && look !== "stopped" && !frozen) lines.push(phrase("waitDue"))
     if ((kind === "dnskey" && role !== "zsk") || kind === "old_key") lines.push(said("waitFirst"))
@@ -305,7 +328,8 @@ function editsOf(signing: ZoneSigning, rollover: Rollover, edits: Edits, said: S
   const takes = known.filter(({ action }) => action === "withdraw")
   // Each edit that adds comes before the ones that take away. In another order, the console trusts nothing.
   const isOrdered = known.every(({ action }, index) => (action === "add") === index < adds.length)
-  if (!isOrdered) return { title, before: [], items: [], after: [line(said("editUnknown"), "crimson")] }
+  const isWhole = isOrdered && broken === -1
+  if (!isOrdered) return { title, before: [], items: [], after: [line(said("editUnknown"), "crimson")], isWhole }
   for (const { records } of adds) {
     for (const data of records) items.push({ kind: "add", title: said("add"), record: recordOf(data) })
   }
@@ -350,19 +374,23 @@ function editsOf(signing: ZoneSigning, rollover: Rollover, edits: Edits, said: S
     if (items.length === 0) return null
     // A look asks no resolver of a private name, and no parent zone that a route covers.
     after.push(line(phrase(asksParent(signing) ? "nextLook" : "cannotSee")))
+    if (asksParent(signing) && isUnseen(rollover)) after.push(line(phrase("nextLookUnseen")))
   }
-  if (items.length === 0) return { title, before: [], items, after }
+  if (items.length === 0) return { title, before: [], items, after, isWhole }
   // The steps of "Stop signing" delete the record that these steps add, and nothing here says that a stop goes on.
   const before = [line({ key: "zones.signing.ds.followStop", values: {} }), line(said("readAgain"))]
   if (signing.parent_kind === "routed") before.unshift(line(phrase("routed"), "ochre"))
   else if (signing.parent_kind === "local_use") before.unshift(line(phrase("local")))
   else if (!edits.parent_seen) before.unshift(line(phrase("unseen"), "ochre"))
-  return { title, before, items, after }
+  return { title, before, items, after, isWhole }
 }
 
-// The tag of the key that goes, for a person who looks for its records by hand.
+// The tag of the key that goes, for a person who looks for its records by hand. Where the key that stays has the
+// same tag, the tag also names the record to keep, so no text gives it.
 function goingTag(signing: ZoneSigning, rollover: Rollover): { tag: number } | null {
   const tags = tagsOf(signing, rollover)
   const goal = goalOf(rollover)
-  return tags === null || goal === null ? null : { tag: goal === "finish" ? tags.old : tags.new }
+  return tags === null || goal === null || tags.old === tags.new
+    ? null
+    : { tag: goal === "finish" ? tags.old : tags.new }
 }

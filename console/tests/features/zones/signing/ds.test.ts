@@ -134,6 +134,19 @@ for (const [reason, words] of Object.entries(REASONS) as [DsWaitCode, RegExp][])
   })
 }
 
+test("while the key of the records changes, the record of the other key has a reason of its own", () => {
+  const rollover = { role: "zsk", stage: "published", can: [], look: "now", failing: false } as const
+  const view = waits({ reason: "key_change" }, { rollover: { ...rollover, can: [] } })
+  assert.match(said(view), /The key that signs the records changes\. This record waits until that ends\./)
+  assert.doesNotMatch(said(view), /steps of that change/)
+  assert.ok(said(view).includes(LEAVE))
+  assert.equal(view.give, "wait")
+  assert.match(
+    said(waits({ reason: "key_change" }, { rollover: { ...rollover, can: [], role: "ksk" } })),
+    /steps of that/,
+  )
+})
+
 test("an unknown reason shows its word, and the record still waits", () => {
   for (const word of ["moon", "constructor"]) {
     const view = waits({ reason: laterWord(word) })

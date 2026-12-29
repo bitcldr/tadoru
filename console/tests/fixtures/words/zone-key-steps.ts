@@ -87,6 +87,10 @@ export const ZONE_KEY_STEPS_WORDS: readonly (readonly [string, string])[] = [
   ["zones.signing.steps.waitOver.other", "A wait with the name {{word}} is over."],
   ["zones.signing.steps.waitStands", "The time stands still until each server confirms it."],
   [
+    "zones.signing.steps.waitStandsUnseen",
+    "The time stands still until each server confirms it, or until an administrator states the change.",
+  ],
+  [
     "zones.signing.steps.waitStated",
     "The time counts only after an administrator states that the parent zone has the right DS records.",
   ],
@@ -188,13 +192,20 @@ export const ZONE_KEY_STEPS_WORDS: readonly (readonly [string, string])[] = [
     "zones.signing.steps.setTypesNoTag",
     "Then look at each digest type other than the one of this record. If such a type has a record of the key that goes, a record of no key of this zone, or a record that you cannot compute, delete all records of that type in one change.",
   ],
-  ["zones.signing.steps.setLast", "Last, delete the records of the key {{tag}} in the digest type of this record."],
+  [
+    "zones.signing.steps.setLast",
+    "Last, delete the records of the key {{tag}} in the digest type of this record. Keep the record above.",
+  ],
   [
     "zones.signing.steps.setLastNoTag",
-    "Last, delete the records of the key that goes in the digest type of this record.",
+    "Last, delete the records of the key that goes in the digest type of this record. Keep the record above.",
   ],
   ["zones.signing.steps.known", "The server knows of these records that have to go:"],
   ["zones.signing.steps.nextLook", "This page shows the change after the next look, within an hour."],
+  [
+    "zones.signing.steps.nextLookUnseen",
+    "If this server still cannot see the parent zone then, an administrator has to state the change.",
+  ],
   ["zones.signing.steps.cannotSee", "This server cannot see that change, so an administrator has to state it."],
   [
     "zones.signing.steps.editUnknown",

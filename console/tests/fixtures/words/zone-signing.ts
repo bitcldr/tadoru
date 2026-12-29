@@ -22,7 +22,7 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
   ["zones.signing.renewalAgain", "The server tries again by itself. The log of the server has the cause in full."],
   [
     "zones.signing.keyInSteps",
-    "The key of this zone changes. The steps of that change say what the parent zone needs and when.",
+    "The key of this zone changes. Follow the steps of that change before you give this key to anybody.",
   ],
   ["zones.signing.emptyTitle", "This zone is not signed"],
   [
@@ -223,6 +223,7 @@ export const ZONE_SIGNING_WORDS: readonly (readonly [string, string])[] = [
     "zones.signing.ds.reason.key_change",
     "A key of the zone changes. The steps of that change say what the parent zone needs.",
   ],
+  ["zones.signing.ds.zskChange", "The key that signs the records changes. This record waits until that ends."],
   ["zones.signing.ds.reason.other_key", "The wait for this key did not begin yet."],
   [
     "zones.signing.ds.reason.facts_unknown",

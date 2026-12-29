@@ -1678,6 +1678,8 @@ Until then, the title is "Do not add the DS record yet", and the line under it s
 | The server cannot read how far the record is           | Read the log of the server                                        |
 
 While a key changes, its DS record is not here. [The key changes](#the-key-changes) says what the parent zone needs.
+While the key that signs the records changes, the DS record of the other key can still wait. It stays here then, and
+its reason says that it waits until that change ends.
 
 If you added the record already, leave it there, whatever the reason is. Another reason comes from a newer server,
 and the record must wait then too. This does not hold while somebody stops the signing of the zone. Then follow the
@@ -1727,8 +1729,11 @@ change yet, and it has no button that says which key stays. The
 [routes of the API](../server/api.md#post-apizonesidsigningrollover) do both.
 
 The first line names the key that comes and the key that goes. Under it stand the steps. "Now:" is before the
-step of now, and "Done:" before each step with nothing open. If no step has "Now:", a line under the list says why.
-For example, the zone is frozen, the last look of the server is too old, or nobody chose which key stays.
+step of now, and "Done:" before each step that the server knows to be done. A step before the present one with no
+word is one that the server cannot tell, for example because a server of the parent zone did not answer. If no step
+has "Now:", a line under the list says why. For example, the zone is frozen, the last look of the server is too old,
+or nobody chose which key stays. While a line says "Do not change the DS records at the parent zone before that",
+leave the parent zone as it is.
 
 Then the block says what the step needs:
 
@@ -1744,7 +1749,8 @@ Only a DS record that you add has "Copy". A record that you delete has none, so 
 Before you delete a record, make sure that each server of the parent zone shows the new one. If the server did not
 judge each DS record at the parent zone, the page gives no record to delete. It says how to find the records by hand.
 
-The page shows your change after the next look of the server, within an hour. For a private name, and where a
+The page shows your change after the next look of the server, within an hour. If the server cannot reach the parent
+zone, for example because of a firewall, an administrator has to state the change. For a private name, and where a
 forwarder or a stub zone covers the parent zone, the server cannot see the change. The time of the DS record that
 goes counts only after an administrator states the change, with the
 [route for that](../server/api.md#post-apizonesidsigningrolloverconfirm). For a name of local use, the steps speak of
