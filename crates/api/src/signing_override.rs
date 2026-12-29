@@ -448,6 +448,7 @@ fn refusal(error: &OverrideError) -> Problem {
         | OverrideError::NoKeyFiles
         | OverrideError::Unknown(_)
         | OverrideError::Refused(_)
+        | OverrideError::NotRecorded(_)
         | OverrideError::Failed { .. }
         | OverrideError::OtherCommand(_) => refused(error.to_string()),
     }

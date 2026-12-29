@@ -18766,7 +18766,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Choose that the old key stays, and that the new one goes again.",
-        "description": "The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,\n`GET` on the signing of the zone says what to change there, and when. A person can choose again until the last\nstep. Each other word is as for the choice of the new key.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.\nThe change of a KSK or a CSK needs an `admin`, or the socket.",
+        "description": "The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,\n`GET` on the signing of the zone says what to change there, and when. A person can choose again until the last\nstep, and for a ZSK only until the new key signs. Each other word is as for the choice of the new key.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.\nThe change of a KSK or a CSK needs an `admin`, or the socket.",
         "operationId": "cancel_rollover",
         "parameters": [
           {
@@ -18781,7 +18781,7 @@
           {
             "name": "idempotency-key",
             "in": "header",
-            "description": "Names this choice, so sending it again answers what the first one did",
+            "description": "Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -18933,7 +18933,7 @@
             }
           },
           "500": {
-            "description": "The store of the state failed, or reading the credential failed",
+            "description": "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19023,7 +19023,7 @@
                   "$ref": "#/components/schemas/RolloverSaidRow"
                 },
                 "example": {
-                  "said": "The person stated that the server 192.0.2.53:53 has the version of this step."
+                  "said": "a person stated that the server 192.0.2.53:53 serves the version of the step. It counts only for a server that was silent in a look of this step. The next look shows what is still missing"
                 }
               }
             }
@@ -19129,7 +19129,7 @@
             }
           },
           "500": {
-            "description": "The store of the state failed, the signing of the zone was not read (`signing-unread`), or reading the credential failed",
+            "description": "The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19170,7 +19170,7 @@
           {
             "name": "idempotency-key",
             "in": "header",
-            "description": "Names this choice, so sending it again answers what the first one did",
+            "description": "Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request",
             "required": false,
             "schema": {
               "type": ["string", "null"]
@@ -19322,7 +19322,7 @@
             }
           },
           "500": {
-            "description": "The store of the state failed, or reading the credential failed",
+            "description": "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24885,7 +24885,7 @@
           },
           "withheld": {
             "type": "integer",
-            "description": "How many servers are left out of `unconfirmed`, because a setting that the account cannot view\nnames them, or because no setting names them any more. Absent where none is left out.",
+            "description": "How many servers are left out of `unconfirmed`, because a setting that the account cannot view\nnames or could have named them, or because no setting names them any more. Absent where none is left out.",
             "minimum": 0
           }
         }
@@ -27679,11 +27679,11 @@
         "properties": {
           "look_at_set": {
             "type": "boolean",
-            "description": "The last look did not judge the DS records of each server of the parent, and a step takes one away. A\nrecord of neither key can be there that no step names, and a resolver can be left with that one alone.\nAfter the step `add` and before the first `withdraw`, a person looks at the DS records at each server of\nthe parent. First take out each record that is of neither key. Only then take out those of the key that\ngoes. For a record of a type that this server cannot compute, `look_at_types` says what to do."
+            "description": "The last look did not judge the DS records of each server of the parent, and a step takes one away. A\nrecord can be there that no step names, and a resolver can be left with that one alone. So a person does\nthis by hand, in place of the steps `withdraw`. First look at the DS records at each server of the\nparent, and take nothing out before each of them shows the record in `only_after`. Then look at each\ndigest type other than the one of that record. If such a type has a record of the key that goes, of no\nkey of the zone, or one that you cannot compute, take out all records of that type in one change. Last,\ntake out the records of the key that goes in the digest type of `only_after`."
           },
           "look_at_types": {
             "type": "string",
-            "description": "The data of the DS record that each server of the parent has to show first, as in `records` of a step.\nThe name is not in it: it is the apex of the zone. Present where a DS record of a digest\ntype that this server cannot compute has to go and the server does not know each record of that type.\nThen a person looks at the DS records at each server of the parent. If one of such a type has to go,\nall records of that type go in one change, after the edit `add`."
+            "description": "The data of the DS record that each server of the parent has to show first, as in `records` of a step.\nThe name is not in it: it is the apex of the zone. Present where a DS record of a digest\ntype that this server cannot compute has to go and the server does not know each record of that type.\nThen a person looks at the DS records at each server of the parent. If one of such a type has to go,\nall records of that type go in one change, after each server of the parent shows this record."
           },
           "parent_seen": {
             "type": "boolean",
@@ -29355,7 +29355,7 @@
           },
           "next": {
             "$ref": "#/components/schemas/RolloverNextCode",
-            "description": "What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now`\nalone. Absent where nothing says it."
+            "description": "What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now`\nalone. Absent where nothing says it. In a freeze, a step comes only after the thaw, so `waits` is there\nfor a wait `old_key` alone, and `last_step` is never there."
           },
           "parent_edits": {
             "$ref": "#/components/schemas/ParentEditsRow",
@@ -29420,7 +29420,7 @@
       },
       "RolloverStartedRow": {
         "type": "object",
-        "description": "What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` once the zone has\nanother key file.",
+        "description": "What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` and `words`\nonce the zone has another key file.",
         "required": ["tag", "algorithm", "words"],
         "properties": {
           "algorithm": {

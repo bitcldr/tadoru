@@ -227,15 +227,18 @@ impl Place {
         let mut looks = self.looks(step);
         edit(&mut looks);
         let mark = looks.zones["static-zone"].sources.mark;
-        let mut state = self.state.clone();
-        let looks = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(looks));
-        state.signing_looks = Some(crate::Published::new(looks));
-        let of = (&id(), shown);
         let now = UnixSeconds::new(NOW);
-        let (word, sources) = rests_on(&state, caller, of, (STEP, stated), now).unwrap();
-        assert!(sources.as_ref().is_none_or(|sources| sources.mark == mark));
-        let counts = matches!(word, RolloverWord::ServerIsCurrent { counts: true, .. });
-        (counts, sources.is_some())
+        let of = (&id(), shown);
+        let rests = rests_on(&self.state, caller, of, (STEP, stated), &looks, now);
+        assert!(
+            rests
+                .as_ref()
+                .is_none_or(|rests| rests.sources.mark == mark)
+        );
+        (
+            rests.as_ref().is_some_and(|rests| rests.counts),
+            rests.is_some(),
+        )
     }
 }
 
@@ -321,14 +324,20 @@ async fn a_statement_needs_a_look_of_now_at_its_step() {
         let mut looks = place.looks(step());
         edit(&mut looks);
         let is_now = case == "now";
-        let mut state = place.state.clone();
-        let looks = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(looks));
-        state.signing_looks = Some(crate::Published::new(looks));
-        let of = (&id(), &shown);
-        let now = UnixSeconds::new(NOW);
-        let (word, sources) = rests_on(&state, &caller, of, (STEP, server(SILENT)), now).unwrap();
-        let counts = matches!(word, RolloverWord::ServerIsCurrent { counts: true, .. });
-        assert_eq!((counts, sources.is_some()), (is_now, is_now), "{case}");
+        let (of, now) = ((&id(), &shown), UnixSeconds::new(NOW));
+        let rests = rests_on(
+            &place.state,
+            &caller,
+            of,
+            (STEP, server(SILENT)),
+            &looks,
+            now,
+        );
+        let found = (
+            rests.as_ref().is_some_and(|rests| rests.counts),
+            rests.is_some(),
+        );
+        assert_eq!(found, (is_now, is_now), "{case}");
     }
     let moved = |looks: &mut tadoru_core::SigningLooks| {
         looks.zones.get_mut("static-zone").unwrap().sources.mark = [9; 32];
@@ -337,39 +346,49 @@ async fn a_statement_needs_a_look_of_now_at_its_step() {
     assert_eq!(rests, (false, false));
 }
 
-/// A statement about the parent has the scope that the read asks for now, or it rests on nothing.
-/// Breaks: the scope is not compared. A statement passes that the read does not ask for.
+/// A statement about the parent has the scope that the read asks for now, or it rests on nothing. What the read does
+/// not offer is refused: before the wait for the DNSKEY set or for the old key is over, and where the task says that
+/// a server speaks against it.
+/// Breaks: the scope is not compared. A statement passes that the read does not ask for. It passes too early where
+/// the servers that the parent names are the one thing that lacks.
 #[tokio::test]
 async fn a_statement_about_the_parent_has_the_scope_of_the_read() {
     let place = place();
     let caller = place.caller(&on("static.test", Level::Modify)).await;
-    let with = |lacks_servers_by_parent, doubt| {
-        let mut step = step();
-        step.missing = vec![of_none(doubt)];
-        step.lacks_servers_by_parent = lacks_servers_by_parent;
-        assert_eq!(step.waits[0].kind, StepWaitKind::Ds);
-        step
-    };
-    let parent = |names_servers| Stated::Parent { names_servers };
-    for (step, stated, has_sources) in [
-        (with(false, StepDoubt::ParentServers), parent(false), true),
-        (with(false, StepDoubt::ParentServers), parent(true), false),
-        (with(true, StepDoubt::ParentServers), parent(true), true),
-        (with(true, StepDoubt::ParentServers), parent(false), false),
-        // A server of the parent speaks against it.
-        (
-            with(false, StepDoubt::ParentNamesLeaving),
-            parent(false),
-            false,
-        ),
-        (with(false, StepDoubt::Servers), parent(false), false),
-    ] {
-        let case = format!("{:?}, {stated:?}", step.missing);
-        assert_eq!(
-            place.rests(&caller, step, stated),
-            (false, has_sources),
-            "{case}"
-        );
+    let shown = rolls(KeyRole::Csk, FINISH);
+    for lacks_servers_by_parent in [false, true] {
+        for parent_can_be_stated in [false, true] {
+            for (kind, is_over) in [
+                (StepWaitKind::Ds, false),
+                (StepWaitKind::Dnskey, false),
+                (StepWaitKind::Dnskey, true),
+                (StepWaitKind::OldKey, false),
+            ] {
+                let mut step = step();
+                step.missing = vec![of_none(StepDoubt::ParentServers)];
+                step.lacks_servers_by_parent = lacks_servers_by_parent;
+                step.parent_can_be_stated = parent_can_be_stated;
+                (step.waits[0].kind, step.waits[0].is_over) = (kind, is_over);
+                let offered = parent_can_be_stated && (is_over || kind == StepWaitKind::Ds);
+                let row = place.rollover(&caller, &shown, step.clone());
+                let facts = row["facts"].as_array().cloned().unwrap_or_default();
+                let read = facts
+                    .iter()
+                    .find(|fact| fact["fact"] == "parent_names_staying_key");
+                let scope = read.map(|fact| fact["names_servers"] == true);
+                assert_eq!(
+                    scope,
+                    offered.then_some(lacks_servers_by_parent),
+                    "{step:?}"
+                );
+                for names_servers in [false, true] {
+                    let has_sources = scope == Some(names_servers);
+                    let stated = Stated::Parent { names_servers };
+                    let rests = place.rests(&caller, step.clone(), stated);
+                    assert_eq!(rests, (false, has_sources), "{names_servers}: {step:?}");
+                }
+            }
+        }
     }
 }
 
@@ -625,6 +644,16 @@ async fn each_refusal_has_its_type() {
             by_row(OverrideError::Refused(String::from(file))),
             409,
             "signing-refused",
+        ),
+        (
+            by_row(OverrideError::NotRecorded(String::from(file))),
+            500,
+            "storage",
+        ),
+        (
+            by_row(OverrideError::Unknown(String::from(file))),
+            500,
+            "outcome-unknown",
         ),
         (not_settled("another").into(), 409, "not-settled"),
     ];

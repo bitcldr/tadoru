@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use config::{DsState, DsWait, KeyRole, PublicKey, RolloverShown, RolloverState, SigningAlgorithm};
@@ -8,7 +7,8 @@ use serde_json::{Value, json};
 use state::GoalChoice;
 use tadoru_core::rights::Level;
 use tadoru_core::{
-    LookSources, ParentShowed, ServerOrigin, SigningLooks, UnconfirmedServer, ZoneServer,
+    AskedParent, LookSources, ParentShowed, ServerOrigin, SigningLooks, UnconfirmedServer,
+    ZoneServer,
 };
 
 use super::super::answered;
@@ -77,6 +77,7 @@ pub(in crate::zone_signing) fn rolls(role: KeyRole, goal: Option<GoalChoice>) ->
         goal_since: goal.map(|_| UnixSeconds::new(NOW - 100)),
         has_version: true,
         stated: Vec::new(),
+        is_frozen: false,
         can_finish: true,
         can_cancel: true,
     });
@@ -105,6 +106,7 @@ pub(in crate::zone_signing) fn step() -> StepLook {
         more_missing: 0,
         lacks_parent_servers: false,
         lacks_servers_by_parent: false,
+        parent_can_be_stated: false,
         can_be_stated: vec![at(SILENT, ServerOrigin::Delegation)],
         edits: Some(ParentEdits {
             parent_seen: true,
@@ -171,6 +173,8 @@ impl Place {
                 named: Vec::new(),
                 mark: zones.signing().sources_mark(&id(), &[]).unwrap(),
             },
+            // `static.test` is a name of local use.
+            asked_parent: AskedParent::LocalUse,
             step: Some(step),
         };
         SigningLooks {
@@ -183,13 +187,18 @@ impl Place {
     /// The answer of `shown` for `caller`, where the task last published `looks`.
     fn says(&self, caller: &Caller, shown: &SigningShown, looks: SigningLooks) -> Value {
         let mut state = self.state.clone();
-        let looks = Arc::new(arc_swap::ArcSwap::from_pointee(looks));
-        state.signing_looks = Some(crate::Published::new(looks));
+        let looks = std::sync::Arc::new(config::LooksReport::new(looks));
+        state.signing_looks = Some(looks);
         let answer = answered(&state, caller, (&id(), shown), UnixSeconds::new(NOW)).unwrap();
         serde_json::to_value(answer).unwrap()
     }
 
-    fn rollover(&self, caller: &Caller, shown: &SigningShown, step: StepLook) -> Value {
+    pub(in crate::zone_signing) fn rollover(
+        &self,
+        caller: &Caller,
+        shown: &SigningShown,
+        step: StepLook,
+    ) -> Value {
         self.says(caller, shown, self.looks(step))["rollover"].take()
     }
 }
@@ -226,7 +235,11 @@ async fn the_object_has_the_step_and_what_the_look_saw() {
     let words = row["facts"][0]["words"].take();
     let words = words.as_str().unwrap();
     let [old, new] = tags(&shown);
-    for part in [SILENT, &format!("{old} and {new}"), "serial 9 "] {
+    for part in [
+        SILENT,
+        &format!("the keys {old} and {new}, and no other"),
+        "serial 9 ",
+    ] {
         assert!(words.contains(part), "{words}");
     }
     let expected = json!({
@@ -334,17 +347,13 @@ async fn an_edit_and_a_fact_need_a_look_of_now() {
         ),
         (
             "nobody asks the parent now",
-            |shown, _| shown.parent_kind = Some(ParentKind::Routed),
+            |_, looks| look(looks).asked_parent = AskedParent::Public,
             false,
         ),
         (
-            "nobody asked the parent",
-            |shown, looks| {
-                shown.parent_kind = Some(ParentKind::Routed);
-                let step = look(looks).step.as_mut().unwrap();
-                step.edits.as_mut().unwrap().parent_seen = false;
-            },
-            true,
+            "another way with no parent",
+            |_, looks| look(looks).asked_parent = AskedParent::Routed,
+            false,
         ),
     ];
     let place = place();
@@ -405,6 +414,7 @@ async fn an_address_of_the_settings_is_hidden() {
             of_parent(StepDoubt::ParentSilent, "192.0.2.8:53", false),
         ],
         more_missing: 3,
+        parent_can_be_stated: true,
         can_be_stated: vec![at(DEFAULT, ServerOrigin::NotifyTarget)],
         ..step()
     };
@@ -452,6 +462,7 @@ async fn the_words_of_the_parent_fact_name_both_keys() {
                 missing: vec![of_parent(StepDoubt::ParentSilent, "192.0.2.8:53", false)],
                 lacks_parent_servers,
                 lacks_servers_by_parent,
+                parent_can_be_stated: true,
                 ..step()
             };
             let facts = list(&place.rollover(&caller, &shown, step), "facts");
@@ -467,23 +478,139 @@ async fn the_words_of_the_parent_fact_name_both_keys() {
             ] {
                 assert!(words.contains(&part), "{words}");
             }
-            let has_part = words.contains("Look at the NS records");
-            assert_eq!(has_part, lacks_servers_by_parent, "{words}");
+            // A name server of the zone has to be right in each point that a wait compares.
+            for part in ["Look at the NS records", "a signature by each of the keys"] {
+                assert_eq!(words.contains(part), lacks_servers_by_parent, "{words}");
+            }
+            assert!(words.contains("that record counts and your word does not."));
+            assert!(!words.contains("the same tag"), "{words}");
         }
     }
 }
 
-/// A statement is offered only where it can end something. What a server showed wins against it. Before the new key
-/// set is in each cache, and before the old key is ready in a cancel, the parent must not have the record yet. With
-/// no goal there is nothing to state about the parent, and a ZSK has none.
+/// Only where both keys have one tag can a record that this server cannot compute be of each of them, and the
+/// words say it.
+/// Break: nobody hears it.
+#[tokio::test]
+async fn the_words_of_the_parent_fact_warn_of_one_tag() {
+    let place = place();
+    let caller = place.caller(&on("static.test", Level::View)).await;
+    let mut shown = rolls(KeyRole::Ksk, Some(GoalChoice::Finish));
+    // The words take the tags from the records.
+    shown.ds[1].0 = ds(shown.ds[0].0.key_tag(), 2);
+    let step = StepLook {
+        missing: vec![of_parent(
+            StepDoubt::ParentUnreadDigest,
+            "192.0.2.8:53",
+            false,
+        )],
+        parent_can_be_stated: true,
+        ..step()
+    };
+    let facts = list(&place.rollover(&caller, &shown, step), "facts");
+    let words = facts[0]["words"].as_str().unwrap();
+    assert!(words.contains("Both keys have the same tag."), "{words}");
+}
+
+/// A look of the same step that saw nothing to change at the parent is not of now once a route covers the parent. Then no wait counts, and no last step is promised.
+/// Break: the edits alone say that the look saw the parent.
+#[tokio::test]
+async fn a_look_with_no_edit_ends_with_its_parent() {
+    let place = place();
+    let caller = place.caller(&on("static.test", Level::View)).await;
+    let shown = rolls(KeyRole::Csk, FINISH);
+    let quiet = StepLook {
+        edits: None,
+        ..step()
+    };
+    let row = place.rollover(&caller, &shown, quiet.clone());
+    assert_eq!(
+        (&row["look"], &row["next"]),
+        (&json!("now"), &json!("waits"))
+    );
+    place.server("[[forward]]\nsuffix = \"test\"\nto = [\"192.0.2.53\"]\n");
+    let row = place.rollover(&caller, &shown, quiet);
+    assert_eq!((&row["look"], row.get("next")), (&json!("none"), None));
+    assert_eq!(row["waits"][0]["running"], false);
+}
+
+/// The statement about a server names each thing that a wait compares: the serial, the whole DNSKEY set, who signed
+/// it, and who signed the rest. It says that the waits count by it. The keys that have to sign are other ones for
+/// each role and stage.
+/// Breaks: the signatures are left out. Each key signs each set. The new ZSK signs before it takes over.
+#[tokio::test]
+async fn the_words_about_a_server_name_what_the_waits_compare() {
+    let place = place();
+    let caller = place.caller(&on("static.test", Level::View)).await;
+    let said = |shown: &SigningShown| {
+        let facts = list(&place.rollover(&caller, shown, step()), "facts");
+        facts[0]["words"].as_str().unwrap().to_owned()
+    };
+    let csk = rolls(KeyRole::Csk, FINISH);
+    let [old, new] = tags(&csk);
+    let both = format!("{old} and {new}");
+    let has = |shown: &SigningShown, all: &str, keys: &str, rest: &str| {
+        let words = said(shown);
+        for part in [
+            String::from("Its SOA record has the serial 9 or a later one."),
+            format!("Its DNSKEY records are those of the keys {all}, and no other one."),
+            format!(
+                "The DNSKEY records have a signature by each of the keys {keys}, and by no other key."
+            ),
+            format!(
+                "NSEC3PARAM record of static.test. have a signature by each of the keys {rest}, and by no other"
+            ),
+            String::from(
+                "While the server says nothing, the waits of this step count because of your word.",
+            ),
+        ] {
+            assert!(words.contains(&part), "{part}: {words}");
+        }
+    };
+    has(&csk, &both, &both, &both);
+    for (role, states) in [
+        (KeyRole::Ksk, [RolloverState::Active, RolloverState::Active]),
+        (KeyRole::Zsk, [RolloverState::Active, RolloverState::Active]),
+        (
+            KeyRole::Zsk,
+            [RolloverState::Outgoing, RolloverState::Active],
+        ),
+    ] {
+        // One key of the other role stays beside the two that change.
+        let mut shown = rolls(role, FINISH);
+        let [old, new] = tags(&shown);
+        let both = format!("{old} and {new}");
+        let other = match role {
+            KeyRole::Zsk => KeyRole::Ksk,
+            _ => KeyRole::Zsk,
+        };
+        shown.keys.push(key(other, states[1], 3));
+        let third = shown.keys[2].dnskey.key_tag();
+        let all = format!("{old}, {new} and {third}");
+        let third = third.to_string();
+        if states[0] == RolloverState::Outgoing {
+            shown.keys[0].state = RolloverState::Outgoing;
+            shown.keys[1].state = RolloverState::Active;
+            has(&shown, &all, &third, &new.to_string());
+        } else if role == KeyRole::Zsk {
+            has(&shown, &all, &third, &old.to_string());
+        } else {
+            has(&shown, &all, &both, &third);
+        }
+    }
+}
+
+/// A statement about a server is offered only where that one is silent. The one about the parent needs the mark of
+/// the task, which judged each server. Before the new key set is in each cache, and before the old key is ready in a
+/// cancel, the parent must not have the record yet, also where the servers that it names are the one thing that
+/// lacks. With no goal there is nothing to state about the parent, and a ZSK has none.
 /// Breaks: each point is left out once.
 #[tokio::test]
 async fn a_fact_is_offered_where_it_can_end_a_wait() {
     let place = place();
     let caller = place.caller(&on("static.test", Level::View)).await;
     let zone = |doubt| of_zone(doubt, SILENT, ServerOrigin::Delegation);
-    let parent = |doubt| of_parent(doubt, "192.0.2.8:53", false);
-    let silent = || vec![parent(StepDoubt::ParentSilent)];
+    let silent = || vec![of_parent(StepDoubt::ParentSilent, "192.0.2.8:53", false)];
     let wait = |kind, is_over| {
         vec![StepWait {
             kind,
@@ -493,11 +620,12 @@ async fn a_fact_is_offered_where_it_can_end_a_wait() {
             is_over,
         }]
     };
-    let offers = |(role, goal), missing, waits, lacks_servers_by_parent| {
+    let offers = |(role, goal), missing, waits, (can, lacks): (bool, bool)| {
         let step = StepLook {
             missing,
             waits,
-            lacks_servers_by_parent,
+            parent_can_be_stated: can,
+            lacks_servers_by_parent: lacks,
             ..step()
         };
         let facts = facts(&place.rollover(&caller, &rolls(role, goal), step));
@@ -505,44 +633,32 @@ async fn a_fact_is_offered_where_it_can_end_a_wait() {
         (of("server_is_current"), of("parent_names_staying_key"))
     };
     let csk = (KeyRole::Csk, FINISH);
-    for doubt in [
-        StepDoubt::ParentServers,
-        StepDoubt::ParentSilent,
-        StepDoubt::ParentUnreadDigest,
-    ] {
-        let offered = offers(csk, vec![parent(doubt)], vec![], false);
-        assert_eq!(offered, (false, true), "{doubt:?}");
-    }
-    for doubt in [
-        StepDoubt::ParentNotEnded,
-        StepDoubt::ParentUnjudged,
-        StepDoubt::ParentNamesNeither,
-        StepDoubt::ParentTooMany,
-        StepDoubt::ParentNamesLeaving,
-    ] {
-        for lacks in [false, true] {
-            let missing = vec![parent(StepDoubt::ParentSilent), parent(doubt)];
-            let offered = offers(csk, missing, vec![], lacks);
-            assert_eq!(offered, (false, false), "{doubt:?}, {lacks}");
+    for lacks in [false, true] {
+        for can in [false, true] {
+            assert_eq!(offers(csk, silent(), vec![], (can, lacks)), (false, can));
+            // The list that the account reads can be cut.
+            assert_eq!(offers(csk, vec![], vec![], (can, lacks)), (false, can));
         }
-    }
-    assert_eq!(offers(csk, vec![], vec![], false), (false, false));
-    for kind in [StepWaitKind::Dnskey, StepWaitKind::OldKey] {
-        for (is_over, lacks, can) in [
-            (false, false, false),
-            (true, false, true),
-            (false, true, true),
-        ] {
-            let offered = offers(csk, silent(), wait(kind, is_over), lacks);
-            assert_eq!(offered, (false, can), "{kind:?}, {is_over}, {lacks}");
+        for kind in [StepWaitKind::Dnskey, StepWaitKind::OldKey] {
+            for is_over in [false, true] {
+                let offered = offers(csk, silent(), wait(kind, is_over), (true, lacks));
+                assert_eq!(offered, (false, is_over), "{kind:?}, {lacks}");
+            }
+        }
+        for kind in [StepWaitKind::Ds, StepWaitKind::Signature] {
+            let offered = offers(csk, silent(), wait(kind, false), (true, lacks));
+            assert_eq!(offered, (false, true), "{kind:?}, {lacks}");
         }
     }
     let no_goal = (KeyRole::Csk, None);
-    assert_eq!(offers(no_goal, silent(), vec![], false), (false, false));
+    assert_eq!(
+        offers(no_goal, silent(), vec![], (true, false)),
+        (false, false)
+    );
     let zsk = (KeyRole::Zsk, FINISH);
-    assert_eq!(offers(zsk, silent(), vec![], true), (false, false));
+    assert_eq!(offers(zsk, silent(), vec![], (true, true)), (false, false));
     let of_zsk = vec![zone(StepDoubt::Silent)];
-    assert_eq!(offers(zsk, of_zsk, vec![], false), (true, false));
+    assert_eq!(offers(zsk, of_zsk, vec![], (false, false)), (true, false));
 
     for doubt in [
         StepDoubt::Unjudged,
@@ -551,7 +667,7 @@ async fn a_fact_is_offered_where_it_can_end_a_wait() {
         StepDoubt::OtherSigner,
         StepDoubt::OtherKeys,
     ] {
-        let offered = offers(csk, vec![zone(doubt)], vec![], false);
+        let offered = offers(csk, vec![zone(doubt)], vec![], (false, false));
         assert_eq!(offered, (false, false), "{doubt:?}");
     }
     let other = vec![of_zone(
@@ -559,7 +675,7 @@ async fn a_fact_is_offered_where_it_can_end_a_wait() {
         "192.0.2.2:53",
         ServerOrigin::NsSet,
     )];
-    assert_eq!(offers(csk, other, vec![], false), (false, false));
+    assert_eq!(offers(csk, other, vec![], (false, false)), (false, false));
 }
 
 /// The edits have the order of the report, also where the tags sort another way, and each group stays one edit. The
@@ -688,6 +804,115 @@ async fn an_address_of_the_root_hints_is_hidden_in_each_list() {
     }
 }
 
+/// The root hints in force hide an address also where the look had no parent that names them. An address that only
+/// the last days name can be of a hint that left the settings, so it is a count for the same account.
+/// Breaks: the look alone says what is a hint. An old address is public. The server of a parent is not compared.
+#[tokio::test]
+async fn an_address_of_a_hint_of_now_or_of_before_is_hidden() {
+    let place = place();
+    place.server("root_hints = [\"192.0.2.77\"]\n");
+    let on_zone = place.caller(&on("static.test", Level::Modify)).await;
+    let all = place.caller(&zone_and_resolver()).await;
+    let shown = rolls(KeyRole::Csk, FINISH);
+    let hint = "192.0.2.77:53";
+    let of = |server, origin| {
+        (
+            of_zone(StepDoubt::Silent, server, origin),
+            vec![at(server, origin)],
+        )
+    };
+    for (case, (missing, can_be_stated)) in [
+        (
+            "a hint that the parent names",
+            of(hint, ServerOrigin::Delegation),
+        ),
+        ("a hint in the NS set", of(hint, ServerOrigin::NsSet)),
+        ("an old address", of("192.0.2.78:53", ServerOrigin::History)),
+        (
+            "a server of the parent",
+            (of_parent(StepDoubt::ParentSilent, hint, false), vec![]),
+        ),
+    ] {
+        let has_fact = !can_be_stated.is_empty();
+        let seen = StepLook {
+            missing: vec![missing],
+            can_be_stated,
+            ..step()
+        };
+        let hidden = place.rollover(&on_zone, &shown, seen.clone());
+        assert!(
+            !hidden.to_string().contains("192.0.2.7"),
+            "{case}: {hidden}"
+        );
+        assert_eq!((&hidden["hidden"], facts(&hidden).len()), (&json!(1), 0));
+        let open = place.rollover(&all, &shown, seen);
+        assert_eq!(open["missing"].as_array().unwrap().len(), 1, "{case}");
+        assert_eq!(facts(&open).len(), usize::from(has_fact), "{case}");
+    }
+}
+
+/// A freeze after the look stops each wait but the one of the old key, and no step is promised before the thaw. A
+/// person can change the parent all the same.
+/// Breaks: the look alone says that a wait counts. The wait of the old key stops too. The last step is promised.
+#[tokio::test]
+async fn a_freeze_of_now_stops_the_waits() {
+    let place = place();
+    let caller = place.caller(&on("static.test", Level::View)).await;
+    let ask = |waits: &[(StepWaitKind, bool)], has_edits: bool, is_frozen: bool| {
+        let waits = waits.iter().map(|&(kind, is_over)| StepWait {
+            kind,
+            proved: HOUR,
+            needed: HOUR,
+            is_running: !is_over,
+            is_over,
+        });
+        let step = StepLook {
+            waits: waits.collect(),
+            edits: step().edits.filter(|_| has_edits),
+            ..step()
+        };
+        let mut shown = rolls(KeyRole::Csk, FINISH);
+        shown.rollover.as_mut().unwrap().is_frozen = is_frozen;
+        let row = place.rollover(&caller, &shown, step);
+        let waits = list(&row, "waits").into_iter();
+        let running: Vec<_> = waits.map(|wait| wait["running"] == true).collect();
+        (row["next"].as_str().map(String::from), running)
+    };
+    let next = |word: &str| Some(String::from(word));
+    let (ds, dnskey, old_key) = (StepWaitKind::Ds, StepWaitKind::Dnskey, StepWaitKind::OldKey);
+    for (waits, has_edits, before, frozen, runs) in [
+        (
+            &[(dnskey, false)][..],
+            false,
+            next("waits"),
+            None,
+            &[false][..],
+        ),
+        (
+            &[(ds, false)],
+            true,
+            next("parent"),
+            next("parent"),
+            &[false],
+        ),
+        (&[(ds, true)], true, next("last_step"), None, &[false]),
+        (
+            &[(ds, false), (old_key, false)],
+            false,
+            next("waits"),
+            next("waits"),
+            &[false, true],
+        ),
+    ] {
+        assert_eq!(ask(waits, has_edits, false).0, before, "{waits:?}");
+        assert_eq!(
+            ask(waits, has_edits, true),
+            (frozen, runs.to_vec()),
+            "{waits:?}"
+        );
+    }
+}
+
 /// Each reason of the report has its side and its word, and a failed step says so.
 /// Breaks: two reasons of one side share a word. `failing` stays false.
 #[tokio::test]
@@ -796,6 +1021,7 @@ async fn a_stated_fact_has_its_time() {
         shown.rollover.as_mut().unwrap().stated = vec![(stated, at)];
         let mut step = step();
         step.lacks_servers_by_parent = lacks_servers_by_parent;
+        step.parent_can_be_stated = true;
         (step.missing).push(of_parent(StepDoubt::ParentSilent, "192.0.2.8:53", false));
         let facts = list(&place.rollover(&caller, &shown, step), "facts");
         assert_eq!(facts.len(), 2);

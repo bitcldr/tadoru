@@ -17,13 +17,14 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use config::{
-    CommandError, CommandId, KeyRole, OverrideError, RolloverStarted, RolloverWord, SayRefused,
-    SayRollover, SigningShown, SourcesSeen, StartRefused, StartRollover, StartedDs,
+    CommandError, CommandId, KeyRole, OverrideError, Rests, RestsNow, RolloverStarted,
+    RolloverWord, SayRefused, SayRollover, SigningShown, SourcesSeen, StartRefused, StartRollover,
+    StartedDs,
 };
 use dns_proto::Name;
 use serde::{Deserialize, Serialize};
-use tadoru_core::UnixSeconds;
 use tadoru_core::rights::Level;
+use tadoru_core::{SigningLooks, UnixSeconds};
 use zone::ZoneId;
 
 use super::DsStateCode;
@@ -112,8 +113,8 @@ pub enum AskedFact {
     ParentNamesStayingKey,
 }
 
-/// What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` once the zone has
-/// another key file.
+/// What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` and `words`
+/// once the zone has another key file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct RolloverStartedRow {
     /// The key tag of the new key.
@@ -311,7 +312,7 @@ pub async fn start(
     ),
     params(
         ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
-        ("idempotency-key" = Option<String>, Header, description = "Names this choice, so sending it again answers what the first one did"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
@@ -330,7 +331,7 @@ pub async fn start(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed, or reading the credential failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
@@ -356,7 +357,7 @@ pub async fn finish(
 ///
 /// The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,
 /// `GET` on the signing of the zone says what to change there, and when. A person can choose again until the last
-/// step. Each other word is as for the choice of the new key.
+/// step, and for a ZSK only until the new key signs. Each other word is as for the choice of the new key.
 ///
 /// Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 /// The change of a KSK or a CSK needs an `admin`, or the socket.
@@ -371,7 +372,7 @@ pub async fn finish(
     ),
     params(
         ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
-        ("idempotency-key" = Option<String>, Header, description = "Names this choice, so sending it again answers what the first one did"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request"),
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
@@ -390,7 +391,7 @@ pub async fn finish(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed, or reading the credential failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
@@ -446,7 +447,7 @@ pub async fn cancel(
             body = RolloverSaidRow,
             description = "The statement is in the audit. It does not say that the statement counts",
             headers(("cache-control" = String, description = "`no-store`")),
-            example = json!({"said": "The person stated that the server 192.0.2.53:53 has the version of this step."}),
+            example = json!({"said": "a person stated that the server 192.0.2.53:53 serves the version of the step. It counts only for a server that was silent in a look of this step. The next look shows what is still missing"}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, `confirm` is not the apex, `server` or `names_servers` is missing or is there with the other fact, the port is 0, the address is of one link alone, the request sends `If-Match`, or an `Idempotency-Key` that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -456,7 +457,7 @@ pub async fn cancel(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed, the signing of the zone was not read (`signing-unread`), or reading the credential failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, a change holds the zones (`signing-busy`), the statement did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
@@ -484,38 +485,70 @@ pub async fn confirm(
         Err(problem) => return problem.into_response(),
     };
     let (caller, id, (stated, seen)) = (&asked.caller, &asked.id, &asked.body);
-    // Where no zone is signed, the config manager says so and nothing of a look is read.
-    let (word, sources) = match settings::zones::signing_is_open() {
-        false => (stated.word(false), None),
-        true => {
-            let read = |config: &config::ConfigManager, id: &ZoneId, gate, until| {
-                config.zones().signing().shown(id, gate, Some(until))
-            };
-            let shown = match super::shown_to(&state, caller, id, read).await {
-                Ok(shown) => shown,
-                Err(refused) => {
-                    // The read of the signing says why in its answer. Here is its status alone.
-                    refused_as(caller, id, Verb::Confirm, refused.status().as_str());
-                    return refused;
-                }
-            };
-            let now = UnixSeconds::new(now_seconds());
-            match rests_on(&state, caller, (id, &shown), (seen, *stated), now) {
-                Ok(rests) => rests,
-                Err(problem) => {
-                    refused_in_the_log(caller, id, Verb::Confirm, &problem);
-                    return problem.into_response();
-                }
-            }
-        }
-    };
     let say = SayRollover {
         zone: id.clone(),
         seen: seen.clone(),
-        word,
-        sources,
+        word: stated.word(),
     };
-    said(&state, deadline, Verb::Confirm, &asked, say).await
+    // Where no zone is signed, the config manager says so and nothing of a look is read.
+    if !settings::zones::signing_is_open() {
+        return said(&state, deadline, Verb::Confirm, &asked, say, None).await;
+    }
+    // A repeat waits for no place to read, because its answer is there already.
+    if asked.again == SentAgain::ByKey
+        && let Some(answer) = answered_before(&state, deadline, &asked, &say).await
+    {
+        return answer;
+    }
+    let read = |config: &config::ConfigManager, id: &ZoneId, gate, until| {
+        config.zones().signing().shown(id, gate, Some(until))
+    };
+    let shown = match super::shown_to(&state, caller, id, read).await {
+        Ok(shown) => shown,
+        Err(refused) => {
+            // The read of the signing says why in its answer. Here is its status alone.
+            refused_as(caller, id, Verb::Confirm, refused.status().as_str());
+            return refused;
+        }
+    };
+    let judge: Judge = {
+        let (state, caller, id) = (state.clone(), caller.clone(), id.clone());
+        let (seen, stated) = (seen.clone(), *stated);
+        Box::new(move |looks| {
+            let now = UnixSeconds::new(now_seconds());
+            rests_on(&state, &caller, (&id, &shown), (&seen, stated), looks, now)
+        })
+    };
+    said(&state, deadline, Verb::Confirm, &asked, say, Some(judge)).await
+}
+
+/// What a statement rests on, by the report that the config manager holds still.
+type Judge = Box<dyn Fn(&SigningLooks) -> Option<Rests> + Send>;
+
+/// The answer of the request that `asked` repeats, or `None` where the audit has none yet.
+async fn answered_before<T>(
+    state: &ApiState,
+    deadline: tokio::time::Instant,
+    asked: &Asked<T>,
+    say: &SayRollover,
+) -> Option<Response> {
+    let (caller, id, command) = (&asked.caller, &asked.id, &asked.command);
+    let (own, actor, by) = (command.clone(), caller.id.clone(), caller.by());
+    let (named, say) = (Some((command, asked.again)), say.clone());
+    let done = crate::zone_freeze::run_as(state, deadline, named, move |config| {
+        let signing = config.zones().signing();
+        signing.answer_about_rollover(&own, (&actor, &by), &say)
+    });
+    let done = done.await;
+    match done {
+        Ok(Ok(None)) => None,
+        Ok(Ok(Some(answer))) => Some(told(state, asked, Verb::Confirm, Ok(answer))),
+        Ok(Err(error)) => Some(told(state, asked, Verb::Confirm, Err(error))),
+        Err(answer) => {
+            refused_as(caller, id, Verb::Confirm, answer.status().as_str());
+            Some(answer)
+        }
+    }
 }
 
 /// What a request asks for, in the log and in the name of a command.
@@ -629,41 +662,57 @@ async fn choose(state: &ApiState, request: Request, verb: Verb) -> Response {
                 Verb::Cancel => RolloverWord::Cancel { again },
                 _ => RolloverWord::Finish { again },
             },
-            sources: None,
         })
     };
     match request.read(state, verb, judge).await {
-        Ok(asked) => said(state, deadline, verb, &asked, asked.body.clone()).await,
+        Ok(asked) => said(state, deadline, verb, &asked, asked.body.clone(), None).await,
         Err(problem) => problem.into_response(),
     }
 }
 
-/// Give `say` to the config manager as the command of `asked`, and answer with what it kept.
+/// Give `say` to the config manager as the command of `asked`, and answer with what it kept. A statement rests on
+/// what `judge` says.
 async fn said<T>(
     state: &ApiState,
     deadline: tokio::time::Instant,
     verb: Verb,
     asked: &Asked<T>,
     say: SayRollover,
+    judge: Option<Judge>,
 ) -> Response {
-    let (caller, id, command) = (&asked.caller, &asked.id, &asked.command);
+    let (caller, command, looks) = (&asked.caller, &asked.command, state.signing_looks.clone());
     let (own, actor, by) = (command.clone(), caller.id.clone(), caller.by());
     let named = Some((command, asked.again));
     let done = crate::zone_freeze::run_as(state, deadline, named, move |config| {
         let signing = config.zones().signing();
-        signing.say_of_rollover(&own, (&actor, &by), &say)
+        let rests = judge.as_ref().zip(looks.as_ref());
+        let rests = rests.map(|(judge, report)| RestsNow { report, judge });
+        signing.say_of_rollover(&own, (&actor, &by), &say, rests)
     });
     match done.await {
-        Ok(Ok(said)) => {
-            ended(caller, id, command, verb);
+        Ok(done) => told(state, asked, verb, done),
+        Err(answer) => answer,
+    }
+}
+
+/// The answer of `done`, with its line in the log.
+fn told<T>(
+    state: &ApiState,
+    asked: &Asked<T>,
+    verb: Verb,
+    done: Result<String, SayRefused>,
+) -> Response {
+    let (caller, id) = (&asked.caller, &asked.id);
+    match done {
+        Ok(said) => {
+            ended(caller, id, &asked.command, verb);
             no_store(RolloverSaidRow { said })
         }
-        Ok(Err(error)) => {
+        Err(error) => {
             let problem = said_refusal(state, caller, id, error);
             refused_in_the_log(caller, id, verb, &problem);
             problem.into_response()
         }
-        Err(answer) => answer,
     }
 }
 
@@ -704,10 +753,10 @@ enum Stated {
 }
 
 impl Stated {
-    /// The word for the config manager. `counts` is of a server alone.
-    const fn word(self, counts: bool) -> RolloverWord {
+    /// The word for the config manager.
+    const fn word(self) -> RolloverWord {
         match self {
-            Self::Server(at) => RolloverWord::ServerIsCurrent { at, counts },
+            Self::Server(at) => RolloverWord::ServerIsCurrent { at },
             Self::Parent { names_servers } => {
                 RolloverWord::ParentNamesStayingKeyAlone { names_servers }
             }
@@ -743,30 +792,29 @@ fn stated(
     }
 }
 
-/// The word of `stated` with the sources of the look that it rests on. No source is there without a look of now at
-/// the step `seen`, and for a statement about the parent also where the read does not ask for that one. The config
-/// manager refuses the statement then, after it looked for a stored answer.
+/// What `stated` rests on in the report `looks`. `None` without a look of now at the step `seen`, and for a statement
+/// about the parent also where the read does not ask for that one. The config manager asks it under its lock and
+/// refuses the statement then.
 fn rests_on(
     state: &ApiState,
     caller: &auth::Caller,
-    (id, shown): (&ZoneId, &SigningShown),
+    zone: (&ZoneId, &SigningShown),
     (seen, stated): (&str, Stated),
+    looks: &SigningLooks,
     now: UnixSeconds,
-) -> Result<(RolloverWord, Option<SourcesSeen>), Problem> {
-    let look = looked_at(state, caller, (id, shown), now)?;
-    let Some(look) = look.filter(|look| look.is_of_now && look.step.seen == seen) else {
-        return Ok((stated.word(false), None));
-    };
+) -> Option<Rests> {
+    let look = looked_at(state, caller, zone, looks, now)?;
     let is_asked = match stated {
         Stated::Server(_) => true,
         Stated::Parent { names_servers } => look.asks_for_parent() == Some(names_servers),
     };
-    let counts = matches!(stated, Stated::Server(at) if look.can_state(at));
-    let sources = is_asked.then(|| SourcesSeen {
-        mark: look.sources.mark,
-        named: look.sources.named.clone(),
-    });
-    Ok((stated.word(counts), sources))
+    (look.is_of_now && look.step.seen == seen && is_asked).then(|| Rests {
+        counts: matches!(stated, Stated::Server(at) if look.can_state(at)),
+        sources: SourcesSeen {
+            mark: look.sources.mark,
+            named: look.sources.named,
+        },
+    })
 }
 
 fn problem(kind: &str, title: &str, detail: impl Into<String>) -> Problem {
@@ -886,10 +934,13 @@ fn override_refusal(caller: &auth::Caller, id: &ZoneId, error: &OverrideError) -
              /api/zones/{id}/signing, which says what stands now"
         )),
         OverrideError::OtherCommand(_) => refused(error.to_string()),
+        OverrideError::Unknown(_) => Problem::outcome_unknown(told(), id),
+        OverrideError::NotRecorded(_) => {
+            Problem::storage("The change of the key was not recorded", told())
+        }
         OverrideError::NothingToEnd { .. }
         | OverrideError::Lost
         | OverrideError::NoKeyFiles
-        | OverrideError::Unknown(_)
         | OverrideError::Refused(_)
         | OverrideError::Failed { .. } => refused(told()),
     }

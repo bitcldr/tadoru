@@ -38,7 +38,7 @@ async fn a_held_name_gets_its_next_look_soon() {
     network.parent.lock().unwrap()[0].ds = names_key(&file);
     let store = Disk::new(None);
     store.held_names.lock().unwrap().push(held_name());
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(network, Arc::clone(&store), clock, report);
     let ends = || store.ends.lock().unwrap().len();
     // The first look comes after 2 seconds, and a read of the names each 2 seconds.

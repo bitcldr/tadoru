@@ -2,7 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use state::{
-    AccountAction, AccountChange, Act, ActAction, ActOutcome, CommandRow, Given, SessionAct,
+    AccountAction, AccountChange, Act, ActAction, ActOutcome, AuditState, CommandRow, Given,
+    OverrideListed, SessionAct,
 };
 use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Acting, CommandId, Role, UnixSeconds, WayIn};
@@ -300,5 +301,47 @@ fn the_store_leaves_out_the_acts_that_are_hidden() {
     assert!(seen.contains(&ActAction::CacheFlush));
     for hidden in [ActAction::SecretSet, ActAction::AuditPruned] {
         assert!(!seen.contains(&hidden));
+    }
+}
+
+/// The address of a server that a person stated something about can be one that a setting of the resolver names. So
+/// each text of the row and of its entry has it for who can view the resolver alone, whatever the row says of its
+/// end. Each other override keeps its texts.
+/// Breaks: the detail is as it is. The problem is. The words of the entry are. Each override loses its words.
+#[test]
+fn the_address_in_a_statement_needs_the_right_on_the_resolver() {
+    const AT: &str = "10.0.0.9:53";
+    let zones = [(Section::Zones, Level::View)];
+    let both = [zones[0], (Section::Resolver, Level::View)];
+    for state in [AuditState::Applied, AuditState::Failed] {
+        for (asked, of_server) in [
+            ("state-server", true),
+            ("state-parent", false),
+            ("serve", false),
+        ] {
+            for (viewer, sees) in [
+                (limited(&zones), !of_server),
+                (limited(&both), true),
+                (role(Role::Viewer), true),
+                (role(Role::Admin), true),
+            ] {
+                let row = OverrideListed {
+                    place: 1,
+                    command: "k".into(),
+                    apex: Some("example.test.".into()),
+                    asked: asked.into(),
+                    state: Some(state),
+                    result: Some(format!("a person stated that the server {AT} serves it")),
+                    at: NOW,
+                    given: command("api", None, None).given,
+                };
+                let row = viewer.overridden(row).unwrap();
+                let text = format!("{:?}{:?}", row.detail, row.problem);
+                assert_eq!(text.contains(AT), sees, "{asked}: {text}");
+                assert_ne!((&row.detail, &row.problem), (&None, &None));
+                let said = viewer.said(asked, format!("the server {AT} serves it, at the step 1"));
+                assert_eq!(said.contains(AT), sees, "{asked}: {said}");
+            }
+        }
     }
 }

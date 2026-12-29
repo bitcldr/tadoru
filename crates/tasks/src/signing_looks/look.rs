@@ -14,7 +14,9 @@ use resolver::look::{
 };
 use signer::{FirstDs, Word, first_ds_key};
 use state::{DsTtlSeen, WaitKind};
-use tadoru_core::{LookSources, RolloverWait, ServerOrigin, UnixSeconds, ZoneLook, ZoneServer};
+use tadoru_core::{
+    AskedParent, LookSources, RolloverWait, ServerOrigin, UnixSeconds, ZoneLook, ZoneServer,
+};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
 use zone_store::zone_clock::SharedClock;
@@ -25,7 +27,7 @@ use super::rollover::{ByWait, Next, Rolled, Shown};
 use super::rows::{ListWrites, Rows, Writer, wait_look};
 use super::stated::OfStep;
 use super::{Network, Store};
-use crate::evidence::{ParentShown, from_settings, parent_shown, showed};
+use crate::evidence::{ParentShown, from_settings, parent_shown, showed, unreached};
 use crate::zone_seen::{Naming, ParentSource, ServerList, ServerSources, naming};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -139,12 +141,24 @@ pub(super) async fn look<N: Network, S: Store>(
     let settings = asked
         .as_ref()
         .map_or_else(|_| BTreeSet::new(), |asked| from_settings(&asked.servers));
+    let asked_parent = match &asked {
+        Err(NoLook::LocalUse) => AskedParent::LocalUse,
+        Err(NoLook::Routed) => AskedParent::Routed,
+        Ok(_) | Err(NoLook::NoValidator | NoLook::NoWalk | NoLook::Parent(_)) => {
+            AskedParent::Public
+        }
+    };
     let (shown, naming) = match &asked {
         Ok(asked) => (
             shown.with_unasked(&asked.servers),
             naming(&asked.servers, source_replies),
         ),
         Err(_) => (shown, Naming::Open),
+    };
+    // The servers that keep the list of the zone from being whole, where they are the one reason.
+    let gaps = match &asked {
+        Ok(asked) if naming == Naming::Unreached => unreached(&asked.servers, source_replies),
+        _ => Vec::new(),
     };
     let (parent, knows_parent) = match asked {
         Err(NoLook::LocalUse) => (ParentSource::NoneByRule, true),
@@ -294,6 +308,10 @@ pub(super) async fn look<N: Network, S: Store>(
         false => Vec::new(),
     };
     of_step_missing.extend_from_slice(&of_rollover);
+    if of_step_missing.contains(&signer::Missing::Servers) {
+        // A person has to know which server to repair, because no statement is there before the parent is right.
+        of_step_missing.extend(gaps.into_iter().map(signer::Missing::ParentSilent));
+    }
     if writer.first_goal().is_some() {
         // Once the old key is ready, no wait of a cancel asks the servers of the zone. One that shows another
         // key set is named all the same, because it needs a person.
@@ -341,6 +359,7 @@ pub(super) async fn look<N: Network, S: Store>(
                 named: zone.named.get().cloned().unwrap_or_default(),
                 mark: zone.sources_mark(),
             },
+            asked_parent,
             step,
         },
     }

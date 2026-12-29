@@ -5,17 +5,21 @@ use signer::RolloverChoice;
 use state::{
     AuditState, GoalChoice, NewOverride, OverrideRow, OverrideWay, SaidFact, SaidStep, SigningFact,
 };
-use tadoru_core::Role;
 use tadoru_core::rights::{Authority, Rights};
+use tadoru_core::{Role, SigningLooks};
 
 use super::super::on::{account, on_all_zones};
 use super::named::{AT_ZONE, MODES, address, needs_another};
 use super::*;
 use crate::command::signing::audit::tests::BAD_OVERRIDE;
+use crate::command::signing::looks_report::LooksReport;
 use crate::command::signing::preview::OverrideError;
-use crate::command::signing::rollover::said::{RolloverWord, SayRefused, SayRollover, SourcesSeen};
+use crate::command::signing::rollover::said::{
+    Rests, RestsNow, RolloverWord, SayRefused, SayRollover, SourcesSeen,
+};
 
 pub(super) type Said = Result<String, SayRefused>;
+type Judge<'a> = &'a dyn Fn(&SigningLooks) -> Option<Rests>;
 
 const FINISH: RolloverWord = RolloverWord::Finish { again: false };
 const CANCEL: RolloverWord = RolloverWord::Cancel { again: false };
@@ -28,7 +32,7 @@ pub(super) const fn parent(names_servers: bool) -> RolloverWord {
 
 /// A statement about a server for which a person can speak.
 pub(super) fn current(at: SocketAddr) -> RolloverWord {
-    RolloverWord::ServerIsCurrent { at, counts: true }
+    RolloverWord::ServerIsCurrent { at }
 }
 
 /// Each word, with its way in the ledger.
@@ -78,6 +82,30 @@ impl Server {
         (seen, sources): (&str, Option<SourcesSeen>),
         authority: Authority,
     ) -> Said {
+        let rests = sources.map(|sources| Rests {
+            sources,
+            counts: true,
+        });
+        self.say_on(name, word, (seen, &|_| rests.clone()), authority)
+    }
+
+    /// Say `word` about the step of now, where nobody can speak for its server.
+    pub(super) fn say_for_nothing(&self, name: &str, word: RolloverWord, seen: &str) -> Said {
+        let rests = self.sources_of_now().map(|sources| Rests {
+            sources,
+            counts: false,
+        });
+        self.say_on(name, word, (seen, &|_| rests.clone()), Authority::Socket)
+    }
+
+    /// Say `word` about the step `seen`, where `judge` says what it rests on.
+    pub(super) fn say_on(
+        &self,
+        name: &str,
+        word: RolloverWord,
+        (seen, judge): (&str, Judge<'_>),
+        authority: Authority,
+    ) -> Said {
         let user = String::from("a person");
         let origin = match authority {
             Authority::Server => ChangeOrigin::Signing {
@@ -90,11 +118,15 @@ impl Server {
             zone: id(),
             seen: String::from(seen),
             word,
-            sources,
         };
         let name = CommandId::new(name).unwrap();
         let signing = self.manager.zones().signing();
-        signing.say_of_rollover(&name, ("a", &by), &ask)
+        let report = LooksReport::default();
+        let rests = RestsNow {
+            report: &report,
+            judge,
+        };
+        signing.say_of_rollover(&name, ("a", &by), &ask, Some(rests))
     }
 
     pub(super) fn override_row(&self, name: &str) -> Option<OverrideRow> {
@@ -134,9 +166,7 @@ impl Server {
         match word {
             RolloverWord::Finish { .. } => is_goal(RolloverChoice::Finish),
             RolloverWord::Cancel { .. } => is_goal(RolloverChoice::Cancel),
-            RolloverWord::ServerIsCurrent { at, counts } => {
-                has_fact(SaidFact::Server(at)) == counts
-            }
+            RolloverWord::ServerIsCurrent { at } => has_fact(SaidFact::Server(at)),
             RolloverWord::ParentNamesStayingKeyAlone { names_servers } => {
                 has_fact(SaidFact::Parent { names_servers })
             }
@@ -224,12 +254,9 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
          BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END";
     const RECEIPT: &str = "CREATE TRIGGER no_end BEFORE DELETE ON signing_decisions
          BEGIN SELECT RAISE(ABORT, 'the store takes no write, for a test'); END";
-    let nothing = RolloverWord::ServerIsCurrent {
-        at: address(AT_ZONE[3]),
-        counts: false,
-    };
-    let words = words().map(|(word, _)| word).into_iter().chain([nothing]);
-    for word in words {
+    let words = words().map(|(word, _)| (word, true));
+    let nothing = (current(address(AT_ZONE[3])), false);
+    for (word, counts) in words.into_iter().chain([nothing]) {
         for (cut, is_kept) in [
             ("the row", false),
             ("the words", true),
@@ -237,7 +264,7 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
             ("the receipt stays", true),
         ] {
             for starts in [false, true] {
-                let case = format!("{word:?}, {cut}, {starts}");
+                let case = format!("{word:?}, {counts}, {cut}, {starts}");
                 let (zone, mut server) = Zoned::doubled(KeyMode::Csk, other_goal(word));
                 let before = (server.goal(), server.facts());
                 match cut {
@@ -252,7 +279,10 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
                     "no end in the ledger" => zone.disk.outside(LEDGER),
                     _ => zone.disk.outside(RECEIPT),
                 }
-                let said = server.say("k", word);
+                let said = match counts {
+                    true => server.say("k", word),
+                    false => server.say_for_nothing("k", word, &server.mark()),
+                };
                 let state = server.override_row("k").unwrap().state;
                 if cut == "the receipt stays" {
                     assert_eq!(state, AuditState::Applied, "{case}: {said:?}");
@@ -286,7 +316,7 @@ fn a_word_ends_by_its_receipt_after_each_cut() {
                 assert_eq!(row.state, end, "{case}: {:?}", row.result);
                 assert!(!server.has_receipt(), "{case}");
                 match is_kept {
-                    true => assert!(server.has(word), "{case}"),
+                    true => assert_eq!(server.has(word), counts, "{case}"),
                     false => assert_eq!((server.goal(), server.facts()), before, "{case}"),
                 }
                 server.say("other", FINISH).unwrap();
@@ -735,10 +765,7 @@ fn the_same_goal_again_changes_nothing() {
 /// Breaks: the statement is kept in each case. It is refused. The answer says which of the two it was.
 #[test]
 fn a_statement_that_does_not_count_has_the_same_answer_and_no_effect() {
-    let word = |counts| RolloverWord::ServerIsCurrent {
-        at: address(AT_ZONE[3]),
-        counts,
-    };
+    let word = current(address(AT_ZONE[3]));
     let (zone, mut server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
     let silent = |server: &Server| {
         let mut look = server.whole_look(&zone.file());
@@ -746,9 +773,7 @@ fn a_statement_that_does_not_count_has_the_same_answer_and_no_effect() {
         look
     };
     let seen = server.mark();
-    let nothing =
-        |server: &Server, counts| server.say_at("nothing", word(counts), &seen, Authority::Socket);
-    let answer = nothing(&server, false).unwrap();
+    let answer = server.say_for_nothing("nothing", word, &seen).unwrap();
     assert!(answer.contains("192.0.2.53:53"), "{answer}");
     assert!(!answer.contains("kept"), "{answer}");
     assert!(answer.ends_with("The next look shows what is still missing"));
@@ -759,12 +784,13 @@ fn a_statement_that_does_not_count_has_the_same_answer_and_no_effect() {
         assert!(!server.has_receipt(), "{start}");
         needs_another(&zone, &server, &silent(&server), start);
         // The answer of the row, and not of what counts now.
-        assert_eq!(nothing(&server, true).unwrap(), answer);
+        let again = server.say_at("nothing", word, &seen, Authority::Socket);
+        assert_eq!(again.unwrap(), answer);
         assert_eq!(server.facts(), [], "{start}");
         drop(server);
         server = zone.start();
     }
-    assert_eq!(server.say("counts", word(true)).unwrap(), answer);
+    assert_eq!(server.say("counts", word).unwrap(), answer);
     let counts = server.override_row("counts").unwrap();
     assert_eq!((&counts.said, &counts.shown), (&row.said, &row.shown));
     server.step(&silent(&server)).unwrap();

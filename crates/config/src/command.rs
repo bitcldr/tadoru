@@ -626,6 +626,7 @@ use settings::live::ZonesCommitted;
 pub use signing::import::{FirstWrite, KeyImport, KeyImported};
 pub use signing::import_read::{ImportError, KeyError};
 pub use signing::looks::{LookKeyFault, LookNotWritten, LookRead, LookUnread, SignedZone};
+pub use signing::looks_report::{HeldLooks, LooksReport};
 pub use signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
 pub use signing::preview::{OfferedWay, OverrideError, Preview};
 pub use signing::renewals::{Renewal, RenewalDue, RenewalState, SeenVersions, TryAgain};
@@ -637,7 +638,9 @@ pub use signing::show::{
     DsState, DsTimes, DsWait, KeyFaultKind, LongExpire, ParentKind, PublicKey, ShowError,
     ShownState, SignWarning, SigningShown, SigningStop, StopReason, StopWait, shown_with_no_server,
 };
-pub use signing::{AskId, HostClock, NAMED_ENDS, OldDsWay, RolloverKey, SourcesSeen};
+pub use signing::{
+    AskId, HostClock, NAMED_ENDS, OldDsWay, Rests, RestsNow, RolloverKey, SourcesSeen,
+};
 pub use signing::{renew::NotRenewed, renew::Renewed, version::NotMade, write::Client};
 pub use state::LookWrite;
 pub use stopped::cut::{Cut, CutDecision};

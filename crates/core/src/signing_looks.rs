@@ -53,8 +53,21 @@ pub struct ZoneLook {
     pub parent: ParentShowed,
     /// What the servers that the look asked came from.
     pub sources: LookSources,
+    /// Which parent the look asked. A reader compares it with the one that a look asks now.
+    pub asked_parent: AskedParent,
     /// The step of the rollover that runs, `None` where none runs.
     pub step: Option<StepLook>,
+}
+
+/// Which parent of a zone a look asks, by the name of the zone and the routes of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedParent {
+    /// The one in the public tree, also where nobody of it answered.
+    Public,
+    /// None, because the name is one of local use.
+    LocalUse,
+    /// None, because a forward or a stub covers the name or its parent.
+    Routed,
 }
 
 /// What the list of the servers of a look came from. It stays in this process: no answer and no line of
@@ -91,6 +104,10 @@ pub struct StepLook {
     /// The list of the servers of the zone is not whole, for a reason of the parent alone, and a wait of the
     /// step needs that list.
     pub lacks_servers_by_parent: bool,
+    /// The statement that the parent names the key that stays, and it alone, can fill what this look lacks, and
+    /// no server of the parent showed something against it. It is of each server, also of those that `missing`
+    /// leaves out.
+    pub parent_can_be_stated: bool,
     /// Each server that a fact of a person can be about: this look has it, it said nothing in a look of this
     /// step, and it gave no wrong answer after its last right one. It has servers of a NOTIFY list, and no
     /// page bounds it, so it stays in this process.
@@ -136,6 +153,7 @@ pub struct StepMissing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StepServer {
     OfZone(ZoneServer),
+    /// A server of the parent, or one of the zone above it that says who serves the parent.
     OfParent {
         server: SocketAddr,
         /// The address is a root hint of the settings, so only a person who can see them sees it.
@@ -302,5 +320,18 @@ impl ServerOrigin {
             Self::NotifyTarget => "notify",
             Self::History => "history",
         }
+    }
+}
+
+impl StepLook {
+    /// Whether a person can state now that the parent names the key that stays, and it alone. The one rule for the
+    /// page that offers it and for the route that takes it. Before the servers of the zone have the key set of the
+    /// step, or before the old key is ready again, the parent must not have the record that the person speaks of.
+    /// That is so also where such a wait stands because nobody knows the servers that the parent names.
+    pub fn takes_parent_statement(&self) -> bool {
+        let is_early = self.waits.iter().any(|wait| {
+            matches!(wait.kind, StepWaitKind::Dnskey | StepWaitKind::OldKey) && !wait.is_over
+        });
+        self.parent_can_be_stated && !is_early
     }
 }

@@ -100,6 +100,7 @@ pub use command::{
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
+pub use command::{HeldLooks, LooksReport, Rests, RestsNow};
 pub use command::{LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone};
 pub use signer::{KeyRole, RolloverState, SigningAlgorithm};
 // The change of the kind of a zone, which the routes of the API send.

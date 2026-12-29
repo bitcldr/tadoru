@@ -237,6 +237,7 @@ struct Run {
     step: RolloverStep,
     needs: Vec<Need>,
     notice: Option<Notice>,
+    parent_can_be_stated: bool,
 }
 
 /// The two keys of a rollover.
@@ -292,6 +293,15 @@ pub fn judge_rollover(facts: &RolloverFacts<'_>) -> Result<JudgedRollover, Rollo
             return judged(Verdict::AskGoal);
         }
     };
+    let (leaving, staying) = match choice {
+        RolloverChoice::Finish => (rolling.old, rolling.new),
+        RolloverChoice::Cancel => (rolling.new, rolling.old),
+    };
+    let names_parent = matches!(stage, RolloverStage::KskDoubled | RolloverStage::CskDoubled);
+    let named = match names_parent {
+        true => Some(DsKeys::new(facts.file, leaving, staying)?),
+        false => None,
+    };
     let look = Look {
         facts,
         about: StepIdentity {
@@ -299,35 +309,29 @@ pub fn judge_rollover(facts: &RolloverFacts<'_>) -> Result<JudgedRollover, Rollo
             brought,
             goal: facts.goal,
         },
-        names_parent: matches!(stage, RolloverStage::KskDoubled | RolloverStage::CskDoubled),
+        takes_parent: (named.as_ref()).is_some_and(|keys| !facts.parent.is_against_statement(keys)),
     };
-    let (leaving, staying) = match choice {
-        RolloverChoice::Finish => (rolling.old, rolling.new),
-        RolloverChoice::Cancel => (rolling.new, rolling.old),
-    };
-    let mut notice = None;
-    let (change, needs) = match (stage, choice) {
-        (RolloverStage::ZskPublished, RolloverChoice::Finish) => {
+    let (mut notice, mut parent_can_be_stated) = (None, false);
+    let (change, needs) = match (stage, choice, &named) {
+        (RolloverStage::ZskPublished, RolloverChoice::Finish, _) => {
             (Change::ReplaceZsk, vec![look.dnskey()])
         }
         // A new key that signed nothing is needed by no cache.
-        (RolloverStage::ZskPublished, RolloverChoice::Cancel) => match facts.is_new_zsk_unused {
+        (RolloverStage::ZskPublished, RolloverChoice::Cancel, _) => match facts.is_new_zsk_unused {
             true => (Change::Drop, Vec::new()),
             false => (Change::Drop, vec![look.signature()]),
         },
-        (RolloverStage::Idle | RolloverStage::ZskReplaced, _) => {
-            (Change::Drop, vec![look.signature()])
-        }
-        (RolloverStage::KskDoubled | RolloverStage::CskDoubled, _) => {
-            let keys = DsKeys::new(facts.file, leaving, staying)?;
+        (_, _, None) => (Change::Drop, vec![look.signature()]),
+        (_, _, Some(keys)) => {
             // A DS of the old key breaks the zone at a server that lacks this key. So in a cancel the
             // person hears nothing until each server has it. Both keys are served, so to wait is safe.
             let is_ready = choice == RolloverChoice::Finish
                 || facts.ready.is_some() && facts.ready == first_ds_key(facts.file).ok();
             if is_ready {
-                notice = facts.parent.notice(&keys, look.parent_is_stated());
+                notice = facts.parent.notice(keys, look.parent_is_stated());
             }
-            let mut needs = vec![look.ds(&keys)];
+            parent_can_be_stated = facts.parent.can_be_stated(keys);
+            let mut needs = vec![look.ds(keys)];
             if choice == RolloverChoice::Finish {
                 needs.push(look.dnskey());
                 if stage == RolloverStage::CskDoubled {
@@ -347,6 +351,7 @@ pub fn judge_rollover(facts: &RolloverFacts<'_>) -> Result<JudgedRollover, Rollo
         step,
         needs,
         notice,
+        parent_can_be_stated,
     })))
 }
 
@@ -354,8 +359,9 @@ pub fn judge_rollover(facts: &RolloverFacts<'_>) -> Result<JudgedRollover, Rollo
 struct Look<'a> {
     facts: &'a RolloverFacts<'a>,
     about: StepIdentity,
-    /// Whether the parent names a key that this rollover changes.
-    names_parent: bool,
+    /// Whether a statement about the parent counts in this look: the parent names a key that this rollover
+    /// changes, and no server of the parent is against the statement.
+    takes_parent: bool,
 }
 
 impl Look<'_> {
@@ -383,17 +389,18 @@ impl Look<'_> {
     }
 
     fn parent_is_stated(&self) -> bool {
-        self.stated()
-            .any(|fact| matches!(fact, StatedFact::ParentNamesStayingKeyAlone { .. }))
+        let mut stated = self.stated();
+        self.takes_parent
+            && stated.any(|fact| matches!(fact, StatedFact::ParentNamesStayingKeyAlone { .. }))
     }
 
     /// `found`, which is of the servers of the zone, with what a person stated about the servers that the
-    /// parent names. That counts in a rollover of the key that the parent names, and in no other one.
+    /// parent names. That counts where the statement about the parent does.
     fn of_zone(&self, found: Finding) -> Finding {
         let on_servers = StatedFact::ParentNamesStayingKeyAlone {
             names_servers: true,
         };
-        match self.names_parent && self.stated().any(|fact| fact == on_servers) {
+        match self.takes_parent && self.stated().any(|fact| fact == on_servers) {
             true => self.facts.zone.against_with_parent(found),
             false => self.facts.zone.against(found),
         }
@@ -441,6 +448,12 @@ impl JudgedRollover {
         }
     }
 
+    /// Whether no server of the parent showed something against the statement that it names the key that stays,
+    /// and it alone ([`ParentSeen::can_be_stated`]). `false` where the parent names no key that changes.
+    pub fn parent_can_be_stated(&self) -> bool {
+        matches!(&self.verdict, Verdict::Runs(run) if run.parent_can_be_stated)
+    }
+
     /// What comes next, with what the caller has of each wait after this look. A value of an earlier
     /// look is not told apart from one of now, so the caller gives none.
     pub fn next(self, waited: &[Waited]) -> NextStep {
@@ -448,6 +461,7 @@ impl JudgedRollover {
             step,
             needs,
             notice,
+            ..
         } = match self.verdict {
             Verdict::Idle => return NextStep::Idle,
             Verdict::NotSettled => return NextStep::NotSettled,

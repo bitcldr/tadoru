@@ -21,7 +21,7 @@ impl std::io::Write for Kept {
 }
 
 /// Run `work` on a runtime whose threads sign zones and write each line of the log to the capture.
-fn traced(work: impl Future<Output = ()>) -> Vec<u8> {
+pub(super) fn traced(work: impl Future<Output = ()>) -> Vec<u8> {
     let kept = Kept::default();
     let sink = kept.clone();
     let log = tracing_subscriber::fmt()
@@ -89,7 +89,7 @@ impl Asks<'_> {
 }
 
 /// A start as [`started`] gives it, whose saves sign zones by a clock of `clock`.
-fn signing(
+pub(super) fn signing(
     (roots, owner): (&config::Roots, &Arc<Owner>),
     clock: &Path,
 ) -> (config::ConfigManager, Arc<settings::Live>) {
@@ -98,7 +98,7 @@ fn signing(
     (manager, live)
 }
 
-fn now() -> tadoru_core::UnixSeconds {
+pub(super) fn now() -> tadoru_core::UnixSeconds {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     tadoru_core::UnixSeconds::new(since.unwrap().as_secs().cast_signed())
 }

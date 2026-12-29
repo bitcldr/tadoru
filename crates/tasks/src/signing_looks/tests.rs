@@ -24,7 +24,7 @@ use state::{
     DsTtlSeen, RunningWait, SigningFact, SigningRollover, SigningServer, SigningWait, WaitKind,
 };
 use tadoru_core::{
-    CommandId, MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, SigningTask, UnixSeconds,
+    CommandId, MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningTask, UnixSeconds,
 };
 use tokio::sync::{Notify, mpsc};
 use zone::sign::ZoneKey as _;
@@ -712,6 +712,8 @@ struct Net {
     /// Whether the look of the parent gives its replies and then never ends.
     hangs_after: AtomicBool,
     parent_fails: AtomicBool,
+    /// Why the next look asks no parent.
+    unasked: Mutex<Option<NoLook>>,
     /// The addresses of the name servers, where they are not those of each server that answers.
     names_at: Mutex<Option<Vec<IpAddr>>>,
     /// Each server of the zone that was asked.
@@ -746,6 +748,7 @@ impl Net {
             released: Notify::new(),
             hangs_after: AtomicBool::default(),
             parent_fails: AtomicBool::default(),
+            unasked: Mutex::default(),
             names_at: Mutex::default(),
             asked_servers: Mutex::default(),
             shows: Mutex::new(
@@ -887,6 +890,9 @@ impl Network for Net {
         self.apexes.lock().unwrap().push(apex);
         if self.parent_fails.load(Ordering::SeqCst) {
             return Err(NoLook::NoWalk);
+        }
+        if let Some(why) = self.unasked.lock().unwrap().take() {
+            return Err(why);
         }
         if self.hangs.load(Ordering::SeqCst) {
             self.released.notified().await;
@@ -1376,7 +1382,7 @@ async fn a_node_with_no_signed_zone_asks_nothing_and_writes_nothing() {
     let host = Host::new();
     let network = Net::new(&csk(), &[(1, Shows::Keys)]);
     let store = Disk::new(None);
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(
         Arc::clone(&network),
         Arc::clone(&store),
@@ -1401,7 +1407,7 @@ async fn a_signed_zone_is_looked_at_each_hour_while_a_wait_runs() {
     let file = csk();
     let network = Net::new(&file, &[(1, Shows::Keys)]);
     let store = Disk::new(Some(held(file)));
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(
         Arc::clone(&network),
         Arc::clone(&store),
@@ -1428,7 +1434,7 @@ async fn one_look_of_a_zone_runs_at_a_time() {
     let network = Net::new(&file, &[(1, Shows::Keys)]);
     network.hangs.store(true, Ordering::SeqCst);
     let store = Disk::new(Some(held(file)));
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(Arc::clone(&network), store, host.clock(dir.path()), report);
     pass(&host, Duration::from_secs(2 * 60 * 60)).await;
     assert_eq!(network.asked.load(Ordering::SeqCst), 1);
@@ -1448,7 +1454,7 @@ async fn no_wait_counts_the_time_of_a_zone_that_was_away() {
     let store = Disk::new(Some(held(file)));
     let four_hours = Duration::from_secs(4 * 60 * 60);
     let task = || {
-        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+        let report = Arc::<LooksReport>::default();
         let (network, store) = (Arc::clone(&network), Arc::clone(&store));
         started(network, store, Arc::clone(&clock), report)
     };
@@ -1735,7 +1741,7 @@ async fn what_a_read_owes_stands_until_a_later_look_writes_it() {
         let mut begun = held(file);
         begun.waits = vec![first_wait(&begun.file, Duration::ZERO)];
         let store = Disk::new(Some(begun));
-        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+        let report = Arc::<LooksReport>::default();
         let looking = started(
             Arc::clone(&network),
             Arc::clone(&store),
@@ -1805,7 +1811,7 @@ async fn the_stop_waits_for_a_write_that_began() {
         let store = Disk::new(Some(held(file)));
         let (release, barrier) = std::sync::mpsc::channel();
         *store.barrier.lock().unwrap() = Some(barrier);
-        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+        let report = Arc::<LooksReport>::default();
         let looking = started(
             network,
             Arc::clone(&store),
@@ -2027,7 +2033,7 @@ async fn the_stop_does_not_wait_for_a_read() {
     let store = Disk::new(Some(held(file)));
     let (release, barrier) = std::sync::mpsc::channel();
     *store.read_barrier.lock().unwrap() = Some(barrier);
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(
         network,
         Arc::clone(&store),
@@ -2280,7 +2286,7 @@ async fn a_zone_that_asked_is_looked_at_at_the_next_tick() {
     settled.ready = Some(first_ds_key(&settled.file).unwrap());
     let store = Disk::new(Some(settled));
     network.parent.lock().unwrap()[0].ds = DsAnswer::TooMany;
-    let report = Arc::new(ArcSwap::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(Arc::clone(&network), Arc::clone(&store), clock, report);
 
     pass(&host, MINUTE).await;
@@ -2521,7 +2527,7 @@ async fn a_signed_zone_starts_when_the_held_look_of_its_name_ends() {
         let apex = name(&format!("held{one}.test"));
         store.held_names.lock().unwrap().push((zone, apex));
     }
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(Arc::clone(&network), store, clock, report);
     pass(&host, MINUTE).await;
     let of_signed = || {
@@ -2616,7 +2622,7 @@ async fn a_held_name_gets_a_look_at_its_parent_each_hour() {
     network.parent.lock().unwrap()[0].ds = names_key(&file);
     let store = Disk::new(None);
     store.held_names.lock().unwrap().push(held_name());
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(network, Arc::clone(&store), clock, report);
     let ends = || store.ends.lock().unwrap().len();
     pass(&host, MINUTE).await;
@@ -2642,7 +2648,7 @@ async fn one_look_of_a_name_runs_at_a_time_also_where_its_hold_ends() {
     let store = Disk::new(Some(held(file)));
     store.away.store(true, Ordering::SeqCst);
     store.held_names.lock().unwrap().push(held_name());
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(Arc::clone(&network), Arc::clone(&store), clock, report);
     pass(&host, MINUTE).await;
     assert_eq!(network.asked.load(Ordering::SeqCst), 1);
@@ -2672,7 +2678,7 @@ async fn an_end_that_failed_is_tried_again_after_a_day() {
     let store = Disk::new(None);
     store.fails_end.store(true, Ordering::SeqCst);
     store.held_names.lock().unwrap().push(held_name());
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(network, Arc::clone(&store), clock, report);
     let ends = || store.ends.lock().unwrap().len();
     pass(&host, MINUTE).await;
@@ -2705,7 +2711,7 @@ async fn held_names_leave_a_place_for_a_signed_zone() {
         let apex = name(&format!("held{one}.test"));
         store.held_names.lock().unwrap().push((zone, apex));
     }
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let looking = started(Arc::clone(&network), store, clock, report);
     pass(&host, MINUTE).await;
     let asked = network.apexes.lock().unwrap().clone();

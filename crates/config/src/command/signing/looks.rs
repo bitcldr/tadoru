@@ -26,8 +26,10 @@ use tadoru_core::{Revision, UnixSeconds};
 use zone::{Found, Zone, ZoneId};
 use zone_store::zone_clock::Ask;
 
+use super::ds_gone::LookRoute;
 use super::guard::Candidate;
 use super::rollover::{goal_of, stated};
+use super::show::ParentKind;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
 use crate::command::ids::field;
@@ -206,6 +208,14 @@ impl SigningHandle<'_> {
         let zone = published.zones.iter().find(|zone| zone.id() == id)?;
         let targets = settings::notify::targets_of(zone, published.server.zone_defaults());
         Some(mark_of_sources(zone, targets.targets(), named))
+    }
+
+    /// Which parent a look at the zone `id` asks now, as [`SigningShown::parent_kind`](crate::SigningShown) has
+    /// it. `None` where no server runs or none has the zone. It takes no lock.
+    pub fn parent_kind(self, id: &ZoneId) -> Option<ParentKind> {
+        let published = self.manager.live.as_ref()?.snapshot();
+        let zone = published.zones.iter().find(|zone| zone.id() == id)?;
+        Some(ParentKind::of(LookRoute::of(&published, zone.apex())))
     }
 
     /// Each zone that is served signed and that a look can ask about: it is served now, no hold

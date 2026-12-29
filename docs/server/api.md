@@ -4116,7 +4116,7 @@ Choose that the old key stays, and that the new one goes again.
 
 The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,
 `GET` on the signing of the zone says what to change there, and when. A person can choose again until the last
-step. Each other word is as for the choice of the new key.
+step, and for a ZSK only until the new key signs. Each other word is as for the choice of the new key.
 
 Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 The change of a KSK or a CSK needs an `admin`, or the socket.
@@ -4124,7 +4124,7 @@ The change of a KSK or a CSK needs an `admin`, or the socket.
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
-| header | `idempotency-key` | string | no | Names this choice, so sending it again answers what the first one did |
+| header | `idempotency-key` | string | no | Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `again` | boolean | no | Where this is the choice already, start each wait of the step again and take away what was stated about it. Without it, such a request changes nothing. |
 | body | `seen` | string | yes | The mark `rollover.seen` of the step that the person saw. |
@@ -4142,7 +4142,7 @@ The change of a KSK or a CSK needs an `admin`, or the socket.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, or reading the credential failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
@@ -4199,7 +4199,7 @@ The change of a KSK or a CSK, and each statement about the parent zone, need an 
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, the signing of the zone was not read (`signing-unread`), or reading the credential failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, a change holds the zones (`signing-busy`), the statement did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
@@ -4211,7 +4211,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ```json
 {
-  "said": "The person stated that the server 192.0.2.53:53 has the version of this step."
+  "said": "a person stated that the server 192.0.2.53:53 serves the version of the step. It counts only for a server that was silent in a look of this step. The next look shows what is still missing"
 }
 ```
 
@@ -4231,7 +4231,7 @@ The change of a KSK or a CSK needs an `admin`, or the socket.
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
-| header | `idempotency-key` | string | no | Names this choice, so sending it again answers what the first one did |
+| header | `idempotency-key` | string | no | Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request |
 | header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
 | body | `again` | boolean | no | Where this is the choice already, start each wait of the step again and take away what was stated about it. Without it, such a request changes nothing. |
 | body | `seen` | string | yes | The mark `rollover.seen` of the step that the person saw. |
@@ -4249,7 +4249,7 @@ The change of a KSK or a CSK needs an `admin`, or the socket.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed, or reading the credential failed |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
@@ -9529,7 +9529,7 @@ The last look at the servers of a zone.
 | `more` | boolean | yes | More servers did not confirm than the server keeps, so some are in no list and in no count. |
 | `unconfirmed` | array of [`UnconfirmedRow`](#schema-unconfirmedrow) | yes | Each server that did not confirm and that the account can see, the worst first. At most 16. Empty with `whole` true, `more` false and no `withheld`: each server confirmed at that look, and the next look decides. |
 | `whole` | boolean | yes | Whether the look knew each server of the zone, asked it, and could judge its answer. It is false also where the clock of this host was not confirmed. Where it is false, a server can be missing in `unconfirmed`, and a server there can have no fault. |
-| `withheld` | integer | no | How many servers are left out of `unconfirmed`, because a setting that the account cannot view names them, or because no setting names them any more. Absent where none is left out. |
+| `withheld` | integer | no | How many servers are left out of `unconfirmed`, because a setting that the account cannot view names or could have named them, or because no setting names them any more. Absent where none is left out. |
 
 <a id="schema-lastsyncrow"></a>
 
@@ -10586,8 +10586,8 @@ What a person changes at the parent zone. Read it again right before each change
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `look_at_set` | boolean | yes | The last look did not judge the DS records of each server of the parent, and a step takes one away. A record of neither key can be there that no step names, and a resolver can be left with that one alone. After the step `add` and before the first `withdraw`, a person looks at the DS records at each server of the parent. First take out each record that is of neither key. Only then take out those of the key that goes. For a record of a type that this server cannot compute, `look_at_types` says what to do. |
-| `look_at_types` | string | no | The data of the DS record that each server of the parent has to show first, as in `records` of a step. The name is not in it: it is the apex of the zone. Present where a DS record of a digest type that this server cannot compute has to go and the server does not know each record of that type. Then a person looks at the DS records at each server of the parent. If one of such a type has to go, all records of that type go in one change, after the edit `add`. |
+| `look_at_set` | boolean | yes | The last look did not judge the DS records of each server of the parent, and a step takes one away. A record can be there that no step names, and a resolver can be left with that one alone. So a person does this by hand, in place of the steps `withdraw`. First look at the DS records at each server of the parent, and take nothing out before each of them shows the record in `only_after`. Then look at each digest type other than the one of that record. If such a type has a record of the key that goes, of no key of the zone, or one that you cannot compute, take out all records of that type in one change. Last, take out the records of the key that goes in the digest type of `only_after`. |
+| `look_at_types` | string | no | The data of the DS record that each server of the parent has to show first, as in `records` of a step. The name is not in it: it is the apex of the zone. Present where a DS record of a digest type that this server cannot compute has to go and the server does not know each record of that type. Then a person looks at the DS records at each server of the parent. If one of such a type has to go, all records of that type go in one change, after each server of the parent shows this record. |
 | `parent_seen` | boolean | yes | `false` where no server of the parent answered. The parent can be right already, so look at its DS records first. |
 | `steps` | array of [`ParentStepRow`](#schema-parentsteprow) | yes | The edits, in the order in which a person does them. A client never sorts, joins or splits them: in another order, resolvers can refuse the zone. |
 
@@ -11501,7 +11501,7 @@ first one. `facts` and `parent_edits` are there with `look` `now` alone.
 | `looked_at` | integer | no | When the look behind the rest ended, in seconds since 1970. |
 | `missing` | array of [`RolloverMissingRow`](#schema-rollovermissingrow) | no | Who does not confirm the step, at most 16. What is about no single server comes first, then the servers of the zone and those of the parent. Absent where it is empty. |
 | `more` | integer | no | How many more there are than the server keeps. Absent for 0. |
-| `next` | [`RolloverNextCode`](#schema-rollovernextcode) | no | What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now` alone. Absent where nothing says it. |
+| `next` | [`RolloverNextCode`](#schema-rollovernextcode) | no | What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now` alone. Absent where nothing says it. In a freeze, a step comes only after the thaw, so `waits` is there for a wait `old_key` alone, and `last_step` is never there. |
 | `parent_edits` | [`ParentEditsRow`](#schema-parenteditsrow) | no | What to change at the parent zone. Absent where nothing is to do, where it is too early, and where `look` is `none`. |
 | `role` | string | yes | The role of the key that changes: `csk`, `ksk` or `zsk`. A client accepts a value that it does not know. |
 | `seen` | string | no | The mark of the step, 32 hex digits. A change of the rollover sends it back. Absent where the server cannot read how far the step is, and then nobody can change it. |
@@ -11549,8 +11549,8 @@ Which key changes.
 
 ### RolloverStartedRow
 
-What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` once the zone has
-another key file.
+What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` and `words`
+once the zone has another key file.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

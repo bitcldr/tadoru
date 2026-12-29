@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use dns_proto::Ds;
-use resolver::look::{DsAnswer, ParentReply, ParentServers};
+use resolver::look::{DsAnswer, ParentReply, ParentServers, Unasked};
 use signer::{DsError, DsSet, KeyFile, ParentServerSeen, SeenServers, StoredKey};
 use state::DsTtlSeen;
 use tadoru_core::ParentShowed;
@@ -49,18 +49,32 @@ impl ParentShown {
     }
 }
 
-/// Each address of the servers of `parent` that is a root hint of the settings and not one of those that
-/// the server has built in. Only the root gets the hints as servers, under its own name.
+/// Each address of the servers of `parent` and of the zone above it that is a root hint of the settings and
+/// not one of those that the server has built in. Only the root gets the hints as servers, under its own name.
 pub(crate) fn from_settings(parent: &ParentServers) -> BTreeSet<SocketAddr> {
     let listed = (parent.servers.iter())
         .filter(|server| server.name.is_root())
         .flat_map(|server| server.addresses.iter().copied());
     let missing = (parent.missing.iter())
-        .filter(|one| one.server.is_root() && !one.is_above)
+        .filter(|one| one.server.is_root())
         .filter_map(|one| one.address);
     listed
         .chain(missing)
         .filter(|address| !resolver::ROOT_HINTS.contains(address))
+        .map(|address| SocketAddr::new(address, DNS_PORT))
+        .collect()
+}
+
+/// Each address that keeps the servers of `parent` from being known: it said nothing, or this host cannot ask
+/// it and no other address of the same server said who the servers are. It can be of the zone above, which says
+/// who serves the parent. The rule is the one of [`crate::zone_seen::naming`].
+pub(crate) fn unreached(parent: &ParentServers, replies: &[ParentReply]) -> Vec<SocketAddr> {
+    let gaps = (parent.missing.iter()).filter(|one| match one.why {
+        Unasked::NoReply => true,
+        why if why.is_of_this_host() => !crate::zone_seen::is_said_beside(parent, one, replies),
+        _ => false,
+    });
+    gaps.filter_map(|one| one.address)
         .map(|address| SocketAddr::new(address, DNS_PORT))
         .collect()
 }

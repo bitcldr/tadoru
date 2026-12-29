@@ -124,7 +124,7 @@ async fn a_rollover_that_stands_for_two_weeks_is_long() {
 #[tokio::test(start_paused = true)]
 async fn the_report_says_why_a_zone_does_not_roll() {
     let lab = Lab::new(split(), &[(1, Shows::Keys)]);
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let mut gives: VecDeque<_> = (0..3).map(|_| Err(NotRolled::Rsa)).collect();
     gives.push_back(Ok(rolling()));
     lab.store.rollover.lock().unwrap().gives = gives;
@@ -164,7 +164,7 @@ fn a_refused_step_leaves_a_rollover_long() {
 async fn a_failure_goes_from_the_report_where_no_step_is_tried() {
     let lab = Lab::new(rolling(), &[(1, Shows::Keys)]);
     lab.store.rollover.lock().unwrap().gives = (0..100).map(|_| Err(no_step())).collect();
-    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let report = Arc::<LooksReport>::default();
     let (network, store) = (Arc::clone(&lab.network), Arc::clone(&lab.store));
     let looking = started(network, store, Arc::clone(&lab.clock), Arc::clone(&report));
     let said = || report.load().zones["own"].rollover;
@@ -264,15 +264,15 @@ impl Lab {
         release
     }
 
-    fn reports(&self) -> (SigningLooking, Arc<ArcSwap<SigningLooks>>) {
-        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    fn reports(&self) -> (SigningLooking, Arc<LooksReport>) {
+        let report = Arc::<LooksReport>::default();
         let (network, store) = (Arc::clone(&self.network), Arc::clone(&self.store));
         let clock = Arc::clone(&self.clock);
         (started(network, store, clock, Arc::clone(&report)), report)
     }
 }
 
-fn step_of(report: &ArcSwap<SigningLooks>) -> Option<tadoru_core::StepLook> {
+fn step_of(report: &LooksReport) -> Option<tadoru_core::StepLook> {
     report.load().zones.get("own")?.step.clone()
 }
 

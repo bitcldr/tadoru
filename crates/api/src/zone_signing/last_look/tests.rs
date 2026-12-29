@@ -61,14 +61,15 @@ pub(in crate::zone_signing) fn place() -> Place {
         rollover: None,
         parent: tadoru_core::ParentShowed::Unknown,
         sources: tadoru_core::LookSources::default(),
+        asked_parent: tadoru_core::AskedParent::Public,
         step: None,
     };
     let looks = SigningLooks {
         zones: [(String::from("static-zone"), look)].into(),
         ..SigningLooks::default()
     };
-    let looks = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(looks));
-    state.signing_looks = Some(crate::Published::new(looks));
+    let looks = std::sync::Arc::new(config::LooksReport::new(looks));
+    state.signing_looks = Some(looks);
     let place = Place {
         _dir: dir,
         state,
@@ -104,6 +105,11 @@ impl Place {
 
     fn defaults(&self, keys: &str) {
         self.save("server.toml", format!("[zones]\n{keys}"));
+    }
+
+    /// `server.toml` with `text` alone.
+    pub(in crate::zone_signing) fn server(&self, text: &str) {
+        self.save("server.toml", text.to_owned());
     }
 
     pub(in crate::zone_signing) fn own(&self, keys: &str) {
@@ -147,10 +153,13 @@ pub(in crate::zone_signing) fn zone_and_resolver() -> Grants {
     Grants::new([(Section::Resolver, Level::View)], [(apex, Level::View)]).unwrap()
 }
 
-const PUBLIC: [&str; 3] = ["192.0.2.1:53", "[2001:db8::2]:53", "192.0.2.3:53"];
+const PUBLIC: [&str; 2] = ["192.0.2.1:53", "[2001:db8::2]:53"];
+/// The server that only the last days name.
+const OLD: &str = "192.0.2.3:53";
 
-/// An account that can view the zone alone gets no address of `[zones]`, only a count. One that can
-/// also view the resolver gets it. An address that no list in force names is counted for both.
+/// An account that can view the zone alone gets no address of `[zones]` and none that only the last days name,
+/// only a count. One that can also view the resolver gets both. An address that no list in force names is
+/// counted for both accounts.
 /// Breaks: the right on the resolver is not asked. An address with no known source is shown.
 #[tokio::test]
 async fn an_address_of_the_server_settings_needs_their_right() {
@@ -166,16 +175,16 @@ async fn an_address_of_the_server_settings_needs_their_right() {
             "unconfirmed": [
                 row(PUBLIC[0], "behind", "delegation"),
                 row(PUBLIC[1], "changing", "ns"),
-                row(PUBLIC[2], "silent", "history"),
             ],
             "more": false,
-            "withheld": 2,
+            "withheld": 3,
         })
     );
     let both = place.caller(&zone_and_resolver()).await;
     let look = place.answer(&both, DsWait::Servers(None)).unwrap();
     assert_eq!(look["unconfirmed"][0], row(DEFAULT, "other_keys", "notify"));
     assert_eq!(look["unconfirmed"].as_array().unwrap().len(), 4);
+    assert_eq!(look["unconfirmed"][3], row(OLD, "silent", "history"));
     assert_eq!(look["withheld"], 1);
 }
 
@@ -193,14 +202,15 @@ async fn the_settings_of_the_read_decide() {
         servers
     };
     place.own(&format!("notify = [\"{DEFAULT}\"]\n"));
-    assert_eq!(place.seen(&zone_alone), (with(DEFAULT), Some(1)));
+    assert_eq!(place.seen(&zone_alone), (with(DEFAULT), Some(2)));
     place.own(&format!("notify = [\"{GONE}\"]\n"));
-    assert_eq!(place.seen(&zone_alone), (with(GONE), Some(1)));
+    assert_eq!(place.seen(&zone_alone), (with(GONE), Some(2)));
     assert_eq!(place.seen(&both).1, None);
     place.own("");
     place.defaults("notify = []\n");
-    let public: Vec<String> = PUBLIC.map(String::from).into();
-    assert_eq!(place.seen(&zone_alone), (public.clone(), Some(2)));
+    let mut public: Vec<String> = PUBLIC.map(String::from).into();
+    assert_eq!(place.seen(&zone_alone), (public.clone(), Some(3)));
+    public.push(String::from(OLD));
     assert_eq!(place.seen(&both), (public, Some(2)));
 }
 
@@ -240,8 +250,8 @@ async fn only_a_wait_for_a_server_has_the_look() {
     for (number, (edit, is_there)) in edits.into_iter().enumerate() {
         let mut looks = before.clone();
         edit(looks.zones.get_mut("static-zone").unwrap());
-        let looks = std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(looks));
-        place.state.signing_looks = Some(crate::Published::new(looks));
+        let looks = std::sync::Arc::new(config::LooksReport::new(looks));
+        place.state.signing_looks = Some(looks);
         let look = place.answer(&caller, DsWait::ServerList).unwrap();
         assert_eq!(!look.is_null(), is_there, "{number}");
     }
@@ -258,9 +268,7 @@ async fn the_answer_says_what_the_parent_showed() {
     let mut held = SigningLooks::clone(&looks.load());
     held.zones.get_mut("static-zone").unwrap().parent = ParentShowed::ThisKey(vec![7, 9]);
     let mut state = place.state.clone();
-    state.signing_looks = Some(crate::Published::new(std::sync::Arc::new(
-        arc_swap::ArcSwap::from_pointee(held),
-    )));
+    state.signing_looks = Some(std::sync::Arc::new(config::LooksReport::new(held)));
     let id = zone::ZoneId::new("static-zone").unwrap();
     let parent = |kind, key_file| {
         let mut shown = bare("static.test", ShownState::Signed);

@@ -389,6 +389,13 @@ fn a_server_of_the_parent_is_known_at_one_of_its_addresses() {
     for (what, replies, missing, expected) in rows {
         let parent = parent_of(missing);
         assert_eq!(naming(&parent, replies), expected, "{what} {parent:?}");
+        // The look names who keeps the list open. A silent server of the list has its own reply for that.
+        let named = !crate::evidence::unreached(&parent, replies).is_empty();
+        let is_named = expected == Naming::Unreached && !parent.missing.is_empty();
+        assert!(
+            named == is_named || expected == Naming::Open,
+            "{what} {parent:?}"
+        );
     }
 }
 

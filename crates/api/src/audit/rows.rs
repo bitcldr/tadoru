@@ -6,7 +6,8 @@
 use serde::Serialize;
 use settings::changes::Changes;
 use state::{
-    AccountChange, Act, ActAction, ActOutcome, AuditState, CommandRow, OverrideListed, SessionAct,
+    AccountChange, Act, ActAction, ActOutcome, AuditState, CommandRow, OverrideListed, OverrideWay,
+    SessionAct,
 };
 use tadoru_core::rights::{Level, Section, Touched};
 use tadoru_core::{ChangeOrigin, CommandState, Revision, UnixSeconds, WayIn};
@@ -145,6 +146,10 @@ pub struct AuditRow {
     pub hidden: bool,
 }
 
+/// The words of a statement about a server, for a caller who cannot see its address.
+const SERVER_STATED: &str = "a person stated that a server of the zone serves the version of the step. An account \
+                             that can view the resolver sees its address";
+
 /// What a caller can read of the audit.
 #[derive(Debug, Clone)]
 pub(super) struct Viewer {
@@ -257,6 +262,7 @@ impl Viewer {
         if !self.sees_records() {
             return None;
         }
+        let hides = self.hides_server(&row.asked);
         let (outcome, detail, problem) = match row.state {
             Some(AuditState::Applied) => (AuditOutcome::Done, row.result, None),
             Some(AuditState::Failed) => (AuditOutcome::Failed, None, row.result),
@@ -264,6 +270,15 @@ impl Viewer {
             // Nothing says that one with a state of a later build still runs.
             Some(AuditState::Unknown) | None => (AuditOutcome::Unknown, None, None),
         };
+        let without = |text: Option<String>, words: &str| match hides {
+            true => text.map(|_| String::from(words)),
+            false => text,
+        };
+        let detail = without(detail, SERVER_STATED);
+        let problem = without(
+            problem,
+            "the statement about a server of the zone was not kept",
+        );
         Some(self.narrowed(AuditRow {
             object: row.apex,
             detail,
@@ -277,6 +292,21 @@ impl Viewer {
             command: Some(row.command.clone()),
             ..blank(AuditLedger::Overrides, row.command, row.at, row.asked)
         }))
+    }
+
+    /// Whether the texts of an override with the action `action` can have the address of a server that the caller
+    /// cannot see. A setting of the resolver can name it, and no list of now says what named it then.
+    fn hides_server(&self, action: &str) -> bool {
+        action == OverrideWay::StateServer.word()
+            && !(self.reads_all() || self.has(Section::Resolver, Level::View))
+    }
+
+    /// `said`, what the person of an override with the action `action` said, as the caller can read it.
+    pub(super) fn said(&self, action: &str, said: String) -> String {
+        match self.hides_server(action) {
+            true => String::from("a server of the zone serves the version of the step"),
+            false => said,
+        }
     }
 
     pub(super) fn session(&self, act: SessionAct) -> Option<AuditRow> {

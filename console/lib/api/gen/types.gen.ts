@@ -4461,7 +4461,7 @@ export type LastLookRow = {
     whole: boolean;
     /**
      * How many servers are left out of `unconfirmed`, because a setting that the account cannot view
-     * names them, or because no setting names them any more. Absent where none is left out.
+     * names or could have named them, or because no setting names them any more. Absent where none is left out.
      */
     withheld?: number;
 };
@@ -6976,10 +6976,12 @@ export type ParentActionCode = 'add' | 'withdraw';
 export type ParentEditsRow = {
     /**
      * The last look did not judge the DS records of each server of the parent, and a step takes one away. A
-     * record of neither key can be there that no step names, and a resolver can be left with that one alone.
-     * After the step `add` and before the first `withdraw`, a person looks at the DS records at each server of
-     * the parent. First take out each record that is of neither key. Only then take out those of the key that
-     * goes. For a record of a type that this server cannot compute, `look_at_types` says what to do.
+     * record can be there that no step names, and a resolver can be left with that one alone. So a person does
+     * this by hand, in place of the steps `withdraw`. First look at the DS records at each server of the
+     * parent, and take nothing out before each of them shows the record in `only_after`. Then look at each
+     * digest type other than the one of that record. If such a type has a record of the key that goes, of no
+     * key of the zone, or one that you cannot compute, take out all records of that type in one change. Last,
+     * take out the records of the key that goes in the digest type of `only_after`.
      */
     look_at_set: boolean;
     /**
@@ -6987,7 +6989,7 @@ export type ParentEditsRow = {
      * The name is not in it: it is the apex of the zone. Present where a DS record of a digest
      * type that this server cannot compute has to go and the server does not know each record of that type.
      * Then a person looks at the DS records at each server of the parent. If one of such a type has to go,
-     * all records of that type go in one change, after the edit `add`.
+     * all records of that type go in one change, after each server of the parent shows this record.
      */
     look_at_types?: string;
     /**
@@ -8503,7 +8505,8 @@ export type RolloverRow = {
     more?: number;
     /**
      * What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now`
-     * alone. Absent where nothing says it.
+     * alone. Absent where nothing says it. In a freeze, a step comes only after the thaw, so `waits` is there
+     * for a wait `old_key` alone, and `last_step` is never there.
      */
     next?: RolloverNextCode;
     /**
@@ -8561,8 +8564,8 @@ export type RolloverStartAsked = {
 };
 
 /**
- * What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` once the zone has
- * another key file.
+ * What a start did. A repeat with the same `Idempotency-Key` gets the same, but for `ds` and `words`
+ * once the zone has another key file.
  */
 export type RolloverStartedRow = {
     /**
@@ -21361,7 +21364,7 @@ export type CancelRolloverData = {
     body: RolloverChoiceAsked;
     headers?: {
         /**
-         * Names this choice, so sending it again answers what the first one did
+         * Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request
          */
         'idempotency-key'?: string | null;
         /**
@@ -21421,7 +21424,7 @@ export type CancelRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed, or reading the credential failed
+     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again
      */
     500: Problem;
     /**
@@ -21505,7 +21508,7 @@ export type ConfirmRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed, the signing of the zone was not read (`signing-unread`), or reading the credential failed
+     * The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again
      */
     500: Problem;
     /**
@@ -21529,7 +21532,7 @@ export type FinishRolloverData = {
     body: RolloverChoiceAsked;
     headers?: {
         /**
-         * Names this choice, so sending it again answers what the first one did
+         * Names this choice, so sending it again answers what the first one did. Where that goal was chosen already, the server keeps no answer, so a repeat is a new request
          */
         'idempotency-key'?: string | null;
         /**
@@ -21589,7 +21592,7 @@ export type FinishRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed, or reading the credential failed
+     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again
      */
     500: Problem;
     /**

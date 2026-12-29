@@ -2594,7 +2594,7 @@ export const startRollover = <ThrowOnError extends boolean = false>(options: Opt
  *
  * The server takes the new key away once no resolver needs it. If the parent zone has a DS record of the new key,
  * `GET` on the signing of the zone says what to change there, and when. A person can choose again until the last
- * step. Each other word is as for the choice of the new key.
+ * step, and for a ZSK only until the new key signs. Each other word is as for the choice of the new key.
  *
  * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
  * The change of a KSK or a CSK needs an `admin`, or the socket.

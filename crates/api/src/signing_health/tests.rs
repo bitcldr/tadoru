@@ -482,6 +482,7 @@ fn looks(task: SigningTask, zones: &[(&str, &str, Option<RolloverWait>)]) -> Sig
         rollover,
         parent: tadoru_core::ParentShowed::Unknown,
         sources: tadoru_core::LookSources::default(),
+        asked_parent: tadoru_core::AskedParent::Public,
         step: None,
     };
     let zones = zones
@@ -612,8 +613,8 @@ async fn the_words_of_a_rollover_name_nothing_and_no_other_zone() {
             ("static-zone", "static.test.", Some(why)),
             ("dynamic-zone", "dynamic.test.", Some(why)),
         ];
-        let looks = arc_swap::ArcSwap::from_pointee(looks(SigningTask::Running, &both));
-        state.signing_looks = Some(crate::Published::new(Arc::new(looks)));
+        let looks = looks(SigningTask::Running, &both);
+        state.signing_looks = Some(Arc::new(config::LooksReport::new(looks)));
         let rights = state::Grants::new(
             [(Section::Node, Level::View)],
             [(apex.clone(), Level::View)],
@@ -653,8 +654,20 @@ fn step_of(days: Option<i64>) -> StepLook {
         more_missing: 0,
         lacks_parent_servers: false,
         lacks_servers_by_parent: false,
+        parent_can_be_stated: false,
         can_be_stated: Vec::new(),
         edits: None,
+    }
+}
+
+/// A wait of a step, which is over where `is_over`.
+fn open_wait(is_over: bool) -> tadoru_core::StepWait {
+    tadoru_core::StepWait {
+        kind: tadoru_core::StepWaitKind::Ds,
+        proved: std::time::Duration::from_secs(1),
+        needed: std::time::Duration::from_secs(2),
+        is_running: !is_over,
+        is_over,
     }
 }
 
@@ -681,7 +694,8 @@ fn looks_with(ids: &[(&str, &str)], step: &StepLook, why: Option<RolloverWait>) 
 /// The change of a key that the parent names has an entry at once where nobody chose, or where its step fails, and
 /// else after two weeks from the choice. The code says the first cause of the list. The words about a ZSK never stand
 /// for it, and the ones of a ZSK stay. A frozen zone has no entry.
-/// Breaks: the limit is not asked. A failed step has the state of a ZSK. The missing servers come before an edit. An
+/// With each wait over nobody has to act, so there is no entry then.
+/// Breaks: the limit is not asked. The waits are not asked. A failed step has the state of a ZSK. The missing servers come before an edit. An
 /// edit of a parent that nobody saw counts. The freeze is not asked.
 #[test]
 fn a_key_change_that_needs_a_person_is_named() {
@@ -710,8 +724,9 @@ fn a_key_change_that_needs_a_person_is_named() {
         chosen_at: Some(at(NOW - 14 * DAY)),
         ..step_of(None)
     };
-    let past = StepLook {
+    let past = |is_over| StepLook {
         chosen_at: Some(at(NOW - 14 * DAY - 1)),
+        waits: vec![open_wait(true), open_wait(is_over)],
         ..step_of(None)
     };
     let failing = StepLook {
@@ -727,7 +742,8 @@ fn a_key_change_that_needs_a_person_is_named() {
         ("13 days", fresh, None),
         ("14 days", exact, None),
         ("the future", step_of(Some(-1)), None),
-        ("a second more", past, Some(KeyChangeCode::Waits)),
+        ("a second more", past(false), Some(KeyChangeCode::Waits)),
+        ("each wait is over", past(true), None),
         ("no goal", step_of(None), Some(KeyChangeCode::Goal)),
         ("failing", failing, Some(KeyChangeCode::Failing)),
         (
@@ -814,7 +830,13 @@ async fn the_words_of_a_key_change_name_nothing_and_no_other_zone() {
                 ..step_of(Some(15))
             },
         ),
-        ("waits", step_of(Some(15))),
+        (
+            "waits",
+            StepLook {
+                waits: vec![open_wait(false)],
+                ..step_of(Some(15))
+            },
+        ),
     ];
     let mut seen = std::collections::BTreeSet::new();
     let apex = Name::from_text("static.test").unwrap();
@@ -828,8 +850,8 @@ async fn the_words_of_a_key_change_name_nothing_and_no_other_zone() {
         let mut step = step;
         let ago = step.chosen_at.map(|chosen| NOW - chosen.value());
         step.chosen_at = ago.map(|ago| at(crate::routes::now_seconds() - ago));
-        let looks = arc_swap::ArcSwap::from_pointee(looks_with(&both, &step, None));
-        state.signing_looks = Some(crate::Published::new(Arc::new(looks)));
+        let looks = looks_with(&both, &step, None);
+        state.signing_looks = Some(Arc::new(config::LooksReport::new(looks)));
         let rights = state::Grants::new(
             [(Section::Node, Level::View)],
             [(apex.clone(), Level::View)],

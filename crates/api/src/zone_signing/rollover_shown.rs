@@ -14,8 +14,8 @@ use dns_proto::Ds;
 use serde::Serialize;
 use state::SaidFact;
 use tadoru_core::{
-    LookSources, ParentEdit, ParentEdits, SigningTask, StepDoubt, StepLook, StepMissing,
-    StepServer, StepWait, StepWaitKind, UnixSeconds, ZoneLook,
+    AskedParent, LookSources, ParentEdit, ParentEdits, SigningLooks, SigningTask, StepDoubt,
+    StepLook, StepMissing, StepServer, StepWait, StepWaitKind, UnixSeconds, ZoneLook,
 };
 
 use super::ZoneSigning;
@@ -54,7 +54,8 @@ pub struct RolloverRow {
     #[schema(value_type = Option<i64>, nullable = false)]
     pub goal_since: Option<UnixSeconds>,
     /// What comes now. `version` and `goal` are there with each `look`, and the others with `look` `now`
-    /// alone. Absent where nothing says it.
+    /// alone. Absent where nothing says it. In a freeze, a step comes only after the thaw, so `waits` is there
+    /// for a wait `old_key` alone, and `last_step` is never there.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub next: Option<RolloverNextCode>,
@@ -209,7 +210,9 @@ pub struct RolloverMissingRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RolloverSideCode {
+    /// The servers of the zone.
     Zone,
+    /// The servers of the parent zone, or a server of the zone above it that says who serves the parent.
     Parent,
 }
 
@@ -286,16 +289,18 @@ pub struct ParentEditsRow {
     /// another order, resolvers can refuse the zone.
     pub steps: Vec<ParentStepRow>,
     /// The last look did not judge the DS records of each server of the parent, and a step takes one away. A
-    /// record of neither key can be there that no step names, and a resolver can be left with that one alone.
-    /// After the step `add` and before the first `withdraw`, a person looks at the DS records at each server of
-    /// the parent. First take out each record that is of neither key. Only then take out those of the key that
-    /// goes. For a record of a type that this server cannot compute, `look_at_types` says what to do.
+    /// record can be there that no step names, and a resolver can be left with that one alone. So a person does
+    /// this by hand, in place of the steps `withdraw`. First look at the DS records at each server of the
+    /// parent, and take nothing out before each of them shows the record in `only_after`. Then look at each
+    /// digest type other than the one of that record. If such a type has a record of the key that goes, of no
+    /// key of the zone, or one that you cannot compute, take out all records of that type in one change. Last,
+    /// take out the records of the key that goes in the digest type of `only_after`.
     pub look_at_set: bool,
     /// The data of the DS record that each server of the parent has to show first, as in `records` of a step.
     /// The name is not in it: it is the apex of the zone. Present where a DS record of a digest
     /// type that this server cannot compute has to go and the server does not know each record of that type.
     /// Then a person looks at the DS records at each server of the parent. If one of such a type has to go,
-    /// all records of that type go in one change, after the edit `add`.
+    /// all records of that type go in one change, after each server of the parent shows this record.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub look_at_types: Option<String>,
@@ -329,30 +334,38 @@ fn shows(sight: &SeenTargets, missing: &StepMissing) -> bool {
     match &missing.server {
         None => true,
         Some(StepServer::OfZone(of)) => sight.shows(of),
-        Some(StepServer::OfParent { from_settings, .. }) => !from_settings || sight.has_settings,
+        Some(StepServer::OfParent {
+            server,
+            from_settings,
+        }) => sight.shows_address(*server, *from_settings),
     }
 }
 
-/// Whether a person can act on `look` at `now`. `mark` is the one of the servers that a look asks now.
+/// Whether a person can act on `look` at `now`, by the settings in force.
 ///
 /// The task has to run. The zone answers signed, with no hold. The look is 2 hours old at most and not from
-/// later than now, and it asked the servers of now. What it saw at a parent that nobody asks any more is not
-/// of now either.
+/// later than now, and it asked the servers of now. It asked the parent that a look asks now, also where it saw
+/// nothing to change there.
 fn is_of_now(
+    state: &ApiState,
     task: SigningTask,
-    look: &ZoneLook,
-    shown: &SigningShown,
-    mark: Option<[u8; 32]>,
+    (id, look, shown): (&zone::ZoneId, &ZoneLook, &SigningShown),
     now: UnixSeconds,
 ) -> bool {
     let age = now.value().saturating_sub(look.at.value());
-    let edits = look.step.as_ref().and_then(|step| step.edits.as_ref());
-    let saw_parent = edits.is_some_and(|edits| edits.parent_seen);
+    let parent = match look.asked_parent {
+        AskedParent::Public => ParentKind::Public,
+        AskedParent::LocalUse => ParentKind::LocalUse,
+        AskedParent::Routed => ParentKind::Routed,
+    };
+    let zones = state.config.zones();
+    let signing = zones.signing();
+    let mark = signing.sources_mark(id, &look.sources.named);
     task == SigningTask::Running
         && shown.state == ShownState::Signed
         && (0..=OF_NOW).contains(&age)
         && mark == Some(look.sources.mark)
-        && (!saw_parent || shown.parent_kind == Some(ParentKind::Public))
+        && signing.parent_kind(id) == Some(parent)
 }
 
 /// The last look at the rollover of a zone, as one account can use it for a statement.
@@ -364,33 +377,23 @@ pub(super) struct LookedAt {
     sight: SeenTargets,
 }
 
-/// The last look at a step of the zone `id`, for `caller` at `now`. `None` where none has one.
-///
-/// # Errors
-///
-/// The refusal of the zone, where the caller cannot view it any more.
+/// The last look at a step of the zone `id` in the report `looks`, for `caller` at `now`. The settings are those of
+/// now, and `shown` has the rest. `None` where no look is there or the caller cannot view the zone any more.
 pub(super) fn looked_at(
     state: &ApiState,
     caller: &Caller,
     (id, shown): (&zone::ZoneId, &SigningShown),
+    looks: &SigningLooks,
     now: UnixSeconds,
-) -> Result<Option<LookedAt>, Problem> {
-    let looks = state.signing_looks.as_ref().map(|looks| looks.load());
-    let found = looks.as_ref().and_then(|looks| {
-        let look = looks.zones.get(id.as_str())?;
-        Some((looks.task, look, look.step.as_ref()?))
-    });
-    let Some((task, look, step)) = found else {
-        return Ok(None);
-    };
-    let zones = state.config.zones();
-    let mark = zones.signing().sources_mark(id, &look.sources.named);
-    Ok(Some(LookedAt {
+) -> Option<LookedAt> {
+    let look = looks.zones.get(id.as_str())?;
+    let step = look.step.as_ref()?;
+    Some(LookedAt {
         step: step.clone(),
         sources: look.sources.clone(),
-        is_of_now: is_of_now(task, look, shown, mark, now),
-        sight: SeenTargets::of(state, caller, id)?,
-    }))
+        is_of_now: is_of_now(state, looks.task, (id, look, shown), now),
+        sight: SeenTargets::of(state, caller, id).ok()?,
+    })
 }
 
 impl LookedAt {
@@ -405,7 +408,7 @@ impl LookedAt {
     /// Whether the statement about the parent that the read asks for is also about its name servers. `None`
     /// where it asks for none.
     pub(super) fn asks_for_parent(&self) -> Option<bool> {
-        can_state_parent(&self.step).then_some(self.step.lacks_servers_by_parent)
+        (self.step.takes_parent_statement()).then_some(self.step.lacks_servers_by_parent)
     }
 }
 
@@ -435,26 +438,35 @@ impl<'a> ParentKeys<'a> {
     }
 
     /// The statement about the parent, with the part about its name servers where `names_servers`.
-    fn words(&self, goal: RolloverGoalCode, names_servers: bool) -> String {
+    fn words(&self, shown: &SigningShown, goal: RolloverGoalCode, names_servers: bool) -> String {
         let choice = match goal {
             RolloverGoalCode::Finish => "finish",
             RolloverGoalCode::Cancel => "cancel",
         };
         let on_servers = match names_servers {
-            true => {
+            true => format!(
                 " The server does not know which name servers the parent names. Look at the NS records \
-                 at each server of the parent too. Make sure that each server that they name gives the \
-                 zone with both keys. If you looked at the DS records alone, do not state this."
+                 at each server of the parent too. Make sure of this at each server that they name. \
+                 {points} If you looked at the DS records alone, do not state this.",
+                points = points_of(shown),
+            ),
+            false => String::new(),
+        };
+        let has_one_tag = self.staying.key_tag() == self.leaving.key_tag();
+        let same_tag = match has_one_tag {
+            true => {
+                " Both keys have the same tag. So a DS record in a digest type that this server cannot \
+                 compute can be of each of them, and your word says that it is of the key that stays. \
+                 Choose the goal again before you add such a record of the other key."
             }
             false => "",
         };
         format!(
             "You chose to {choice}. Look at the DS records at each server of the parent first. You say \
              that the set which you looked at has the DS record `{ds}` of the key {stays} that stays, and \
-             none of the key {goes}. Your word holds for this whole step. If a person later adds a DS \
-             record of the other key in a digest that this server cannot compute, the server does not \
-             wait again for it. Then choose the goal again before you change the parent \
-             again.{on_servers}",
+             none of the key {goes}. Your word holds for this whole step. If a server of the parent later \
+             shows a DS record that is against it, that record counts and your word does not.{same_tag}\
+             {on_servers}",
             ds = self.staying,
             stays = self.staying.key_tag(),
             goes = self.leaving.key_tag(),
@@ -462,45 +474,48 @@ impl<'a> ParentKeys<'a> {
     }
 }
 
-/// The statement about the server at `server`. Each stage of a rollover has both keys in the DNSKEY set.
-fn server_words(shown: &SigningShown, role: &str, server: SocketAddr) -> String {
-    let keys = shown.keys.iter().filter(|key| key.role_word() == role);
+/// The tags of the keys of `shown` that `which` takes, as a list in words.
+fn tags_of(shown: &SigningShown, which: impl Fn(&PublicKey) -> bool) -> String {
+    let keys = shown.keys.iter().filter(|key| which(key));
     let tags: Vec<String> = keys.map(|key| key.dnskey.key_tag().to_string()).collect();
+    match &tags[..] {
+        [] => String::new(),
+        [one] => one.clone(),
+        [before @ .., last] => format!("{} and {last}", before.join(", ")),
+    }
+}
+
+/// Each thing that a wait of the step compares at a server of the zone, as a person can look at it.
+fn points_of(shown: &SigningShown) -> String {
     let serial = shown.serials.map_or_else(String::new, |(served, _)| {
-        format!(", at the serial {} or a later one", served.value())
+        format!(
+            "Its SOA record has the serial {} or a later one. ",
+            served.value()
+        )
     });
     format!(
-        "Ask the server {server} for the SOA and the DNSKEY records of {apex} first, from a place where \
-         it answers. You say that it has the zone with both keys, {tags}{serial}. Your word holds for \
-         this whole step. If the server later gives an answer that shows something else, that answer \
-         counts and your word does not.",
+        "{serial}Its DNSKEY records are those of the keys {all}, and no other one. The DNSKEY records have a \
+         signature by each of the keys {keys}, and by no other key. The SOA record and the NSEC or \
+         NSEC3PARAM record of {apex} have a signature by each of the keys {rest}, and by no other key.",
+        all = tags_of(shown, |_| true),
+        keys = tags_of(shown, PublicKey::signs_keys),
+        rest = tags_of(shown, PublicKey::signs_rest),
         apex = shown.apex,
-        tags = tags.join(" and "),
     )
 }
 
-/// Whether a statement about the parent can end what `step` waits for.
-fn can_state_parent(step: &StepLook) -> bool {
-    let has = |doubts: &[StepDoubt]| step.missing.iter().any(|one| doubts.contains(&one.doubt));
-    // What a server of the parent showed wins against a statement.
-    let is_against = has(&[
-        StepDoubt::ParentNotEnded,
-        StepDoubt::ParentUnjudged,
-        StepDoubt::ParentNamesNeither,
-        StepDoubt::ParentTooMany,
-        StepDoubt::ParentNamesLeaving,
-    ]);
-    let is_open = has(&[
-        StepDoubt::ParentServers,
-        StepDoubt::ParentSilent,
-        StepDoubt::ParentUnreadDigest,
-    ]);
-    // Before these waits are over, the parent must not have the record that the statement speaks of.
-    let is_early = step.waits.iter().any(|wait| {
-        matches!(wait.kind, StepWaitKind::Dnskey | StepWaitKind::OldKey) && !wait.is_over
-    });
-    // Without the list of the parent, the wait for the servers of the zone has no other end.
-    !is_against && (step.lacks_servers_by_parent || is_open && !is_early)
+/// The statement about the server at `server`.
+fn server_words(shown: &SigningShown, server: SocketAddr) -> String {
+    format!(
+        "Ask the server {server} for the SOA, DNSKEY, NSEC and NSEC3PARAM records of {apex} and their \
+         signatures first, from a place where it answers. You say that each of these points is so. {points} \
+         While the server says nothing, the waits of this step count because of your word. After them, \
+         this server says which DS record can go, so a wrong word can make the zone fail. Your word holds \
+         for this whole step. If the server later gives an answer that shows something else, that answer \
+         counts and your word does not.",
+        apex = shown.apex,
+        points = points_of(shown),
+    )
 }
 
 /// What a person can state about `step` of the rollover `row`.
@@ -527,12 +542,12 @@ fn facts_of(
                 server: Some(of.server.to_string()),
                 names_servers: None,
                 stated_at: stated_at(&|fact| fact == SaidFact::Server(of.server)),
-                words: server_words(shown, row.role, of.server),
+                words: server_words(shown, of.server),
             })
         }
         _ => None,
     };
-    let goal = row.goal.filter(|_| can_state_parent(step));
+    let goal = row.goal.filter(|_| step.takes_parent_statement());
     let of_parent = goal.and_then(|goal| {
         let names_servers = step.lacks_servers_by_parent;
         Some(RolloverFactRow {
@@ -543,7 +558,7 @@ fn facts_of(
                 SaidFact::Parent { names_servers: has } => has || !names_servers,
                 SaidFact::Server(_) => false,
             }),
-            words: ParentKeys::of(shown, goal)?.words(goal, names_servers),
+            words: ParentKeys::of(shown, goal)?.words(shown, goal, names_servers),
         })
     });
     let of_servers = step.missing.iter().filter_map(of_server);
@@ -595,7 +610,9 @@ fn missing_row(missing: &StepMissing) -> RolloverMissingRow {
 }
 
 /// `wait` of a look, which is one of now where `is_of_now`. Nobody can say of another one that its time counts.
-fn wait_row(wait: &StepWait, is_of_now: bool) -> RolloverWaitRow {
+/// The zone can be frozen since the look, and then only the wait of the old key goes on.
+fn wait_row(wait: &StepWait, is_of_now: bool, is_frozen: bool) -> RolloverWaitRow {
+    let stands = is_frozen && wait.kind != StepWaitKind::OldKey;
     RolloverWaitRow {
         kind: match wait.kind {
             StepWaitKind::Dnskey => RolloverWaitCode::Dnskey,
@@ -605,7 +622,7 @@ fn wait_row(wait: &StepWait, is_of_now: bool) -> RolloverWaitRow {
         },
         proved_seconds: wait.proved.as_secs(),
         needed_seconds: wait.needed.as_secs(),
-        running: wait.is_running && is_of_now,
+        running: wait.is_running && is_of_now && !stands,
         over: wait.is_over,
     }
 }
@@ -684,7 +701,7 @@ impl RolloverRow {
     }
 
     /// Take what a look saw of this step, as `sight` permits it. `is_of_now` says that a person can act on it.
-    fn take(&mut self, step: &StepLook, is_of_now: bool, sight: &SeenTargets) {
+    fn take(&mut self, step: &StepLook, (is_of_now, is_frozen): (bool, bool), sight: &SeenTargets) {
         let counted = |count: usize| (count > 0).then_some(count);
         let seen = step.missing.iter().filter(|one| shows(sight, one));
         self.missing = seen.map(missing_row).collect();
@@ -692,7 +709,9 @@ impl RolloverRow {
         self.more = counted(step.more_missing);
         self.failing = step.failing;
         let waits = step.waits.iter();
-        self.waits = waits.map(|wait| wait_row(wait, is_of_now)).collect();
+        self.waits = waits
+            .map(|wait| wait_row(wait, is_of_now, is_frozen))
+            .collect();
     }
 
     /// Take what a person can act on, from a look of now. `stated` is what a person stated for this step.
@@ -707,13 +726,17 @@ impl RolloverRow {
         self.facts = facts_of(shown, step, stated, self, sight);
         self.parent_edits = step.edits.as_ref().map(edits_row);
         // The step does not wait for the old key, but the person does.
-        let mut waits = step.waits.iter();
-        let is_open = waits.any(|wait| wait.kind != StepWaitKind::OldKey && !wait.is_over);
-        self.next = self.next.or(Some(match (is_open, &self.parent_edits) {
-            (false, _) => RolloverNextCode::LastStep,
-            (true, Some(_)) => RolloverNextCode::Parent,
-            (true, None) => RolloverNextCode::Waits,
-        }));
+        let open = |of_old_key| {
+            let mut waits = step.waits.iter();
+            waits.any(|wait| (wait.kind == StepWaitKind::OldKey) == of_old_key && !wait.is_over)
+        };
+        // The person can change the parent in a freeze too, and no step comes before the thaw.
+        let is_frozen = shown.rollover.as_ref().is_some_and(|rolls| rolls.is_frozen);
+        self.next = self.next.or(match (open(false), &self.parent_edits) {
+            (false, _) => (!is_frozen).then_some(RolloverNextCode::LastStep),
+            (true, Some(_)) => Some(RolloverNextCode::Parent),
+            (true, None) => (!is_frozen || open(true)).then_some(RolloverNextCode::Waits),
+        });
         let has = |fact| self.facts.iter().any(|row| row.fact == fact);
         let (server, parent) = (
             has(RolloverFactCode::ServerIsCurrent),
@@ -761,10 +784,8 @@ impl ZoneSigning {
         });
         if let Some((task, look, step)) = of_step {
             let sight = SeenTargets::of(state, caller, id)?;
-            let zones = state.config.zones();
-            let mark = zones.signing().sources_mark(id, &look.sources.named);
-            let is_of_now = is_of_now(task, look, shown, mark, now);
-            row.take(step, is_of_now, &sight);
+            let is_of_now = is_of_now(state, task, (id, look, shown), now);
+            row.take(step, (is_of_now, rolls.is_frozen), &sight);
             row.looked_at = Some(look.at);
             if is_of_now {
                 row.act(shown, step, &rolls.stated, &sight);

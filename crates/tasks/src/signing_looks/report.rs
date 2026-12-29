@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use arc_swap::ArcSwap;
+use config::LooksReport;
 use signer::{Missing, Notice};
 use tadoru_core::{
     MOST_MISSING, MOST_UNCONFIRMED, ParentEdit, ParentEdits, RolloverWait, ServerDoubt,
@@ -34,14 +34,14 @@ pub(super) fn say_step(look: &mut ZoneLook, of_step: Option<RolloverWait>) {
 
 /// What the task publishes. Its drop publishes the end, an unwind and an abort included.
 pub(super) struct Watch {
-    report: Arc<ArcSwap<SigningLooks>>,
+    report: Arc<LooksReport>,
     /// How the task ended, where it ended by its own way.
     ended: Option<SigningTask>,
 }
 
 impl Watch {
-    pub(super) fn new(report: Arc<ArcSwap<SigningLooks>>) -> Self {
-        report.store(Arc::default());
+    pub(super) fn new(report: Arc<LooksReport>) -> Self {
+        report.change(|report| *report = SigningLooks::default());
         Self {
             report,
             ended: None,
@@ -49,57 +49,54 @@ impl Watch {
     }
 
     pub(super) fn publish(&mut self, zone: ZoneId, look: ZoneLook) {
-        let mut report = SigningLooks::clone(&self.report.load());
-        report.task = SigningTask::Running;
-        report.zones.insert(zone.as_str().to_string(), look);
-        self.report.store(Arc::new(report));
+        self.report.change(move |report| {
+            report.task = SigningTask::Running;
+            report.zones.insert(zone.as_str().to_string(), look);
+        });
     }
 
     /// Say what the last step of the rollover of `zone` gave, which was `of`. A step that worked leaves
     /// another key file, and the next look comes soon. One that failed says nothing of the step with a goal
     /// that came meanwhile.
     pub(super) fn stepped(&mut self, zone: &ZoneId, of: &Tried, stepped: Stepped) {
-        let mut report = SigningLooks::clone(&self.report.load());
-        let look = report.zones.get_mut(zone.as_str());
-        let Some(look) = look.filter(|look| look.key_file == *of.file.octets()) else {
-            return;
-        };
-        match stepped {
-            Stepped::Done => (look.rollover, look.step) = (None, None),
-            Stepped::Refused(why) => {
-                if look.step.as_ref().map(|step| &step.seen) == of.step.as_ref() {
-                    say_step(look, why);
+        let (zone, of) = (zone.as_str().to_string(), of.clone());
+        self.report.change(move |report| {
+            let look = report.zones.get_mut(&zone);
+            let Some(look) = look.filter(|look| look.key_file == *of.file.octets()) else {
+                return;
+            };
+            match stepped {
+                Stepped::Done => (look.rollover, look.step) = (None, None),
+                Stepped::Refused(why) => {
+                    if look.step.as_ref().map(|step| &step.seen) == of.step.as_ref() {
+                        say_step(look, why);
+                    }
                 }
             }
-        }
-        self.report.store(Arc::new(report));
+        });
     }
 
     /// Drop each zone that is not in `signed`, and say that the task runs.
     pub(super) fn keep(&mut self, signed: &HashSet<&ZoneId>) {
-        let signed: BTreeSet<&str> = signed.iter().map(|zone| zone.as_str()).collect();
-        let mut report = SigningLooks::clone(&self.report.load());
-        report.task = SigningTask::Running;
-        report
-            .zones
-            .retain(|zone, _| signed.contains(zone.as_str()));
-        self.report.store(Arc::new(report));
+        let signed = signed.iter().map(|zone| zone.as_str().to_string());
+        let signed: BTreeSet<String> = signed.collect();
+        self.report.change(move |report| {
+            report.task = SigningTask::Running;
+            report.zones.retain(|zone, _| signed.contains(zone));
+        });
     }
 
     /// Say that the task ends by a stop, and whether a write had not ended at its bound.
     pub(super) fn stop(mut self, writing: bool) {
         self.ended = Some(SigningTask::Stopped);
-        let mut report = SigningLooks::clone(&self.report.load());
-        report.writing = writing;
-        self.report.store(Arc::new(report));
+        self.report.change(move |report| report.writing = writing);
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        let mut last = SigningLooks::clone(&self.report.load());
-        last.task = self.ended.unwrap_or(SigningTask::Failed);
-        self.report.store(Arc::new(last));
+        let ended = self.ended.unwrap_or(SigningTask::Failed);
+        self.report.change(move |report| report.task = ended);
     }
 }
 

@@ -4,7 +4,7 @@
 //! list of the settings, and each list has a right of its own. So the settings in force say who reads
 //! that address, and not the record of the look: a list can have changed since then.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use serde::Serialize;
 use tadoru_core::rights::Section;
@@ -35,7 +35,7 @@ pub struct LastLookRow {
     /// More servers did not confirm than the server keeps, so some are in no list and in no count.
     pub more: bool,
     /// How many servers are left out of `unconfirmed`, because a setting that the account cannot view
-    /// names them, or because no setting names them any more. Absent where none is left out.
+    /// names or could have named them, or because no setting names them any more. Absent where none is left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub withheld: Option<usize>,
@@ -77,7 +77,8 @@ pub enum ServerOriginCode {
     Ns,
     /// A `notify` list names it.
     Notify,
-    /// The parent zone named it in the last days, and does not name it now.
+    /// The parent zone or a root hint named it in the last days, and nothing names it now. Only an account that
+    /// can view the resolver sees such a server.
     History,
 }
 
@@ -105,10 +106,11 @@ impl From<ServerOrigin> for ServerOriginCode {
 }
 
 /// Which servers of a look one account can see: the NOTIFY targets of the settings in force that it can view,
-/// and whether it can view the settings of the resolver, which can have root hints.
+/// the root hints of these settings, and whether it can view the resolver, which has them.
 pub(super) struct SeenTargets {
     targets: Vec<SocketAddr>,
-    pub(super) has_settings: bool,
+    hints: Vec<IpAddr>,
+    has_settings: bool,
 }
 
 impl SeenTargets {
@@ -130,21 +132,31 @@ impl SeenTargets {
         if has_settings {
             seen.extend(view.snapshot.server.zone_defaults().notify().targets());
         }
+        let hints = view.snapshot.server.root_hints().unwrap_or_default();
         Ok(Self {
             targets: seen,
+            hints: hints.to_vec(),
             has_settings,
         })
     }
 
     /// Whether the account can see `of`. The parent zone and the NS records are public, and an address that
     /// no list of the account names is of no known source. One that is also a root hint of the settings is
-    /// theirs, whatever else names it.
+    /// theirs, whatever else names it. An address that only the last days name can be of a root hint that is
+    /// gone, and nothing says so.
     pub(super) fn shows(&self, of: &ZoneServer) -> bool {
-        (self.has_settings || !of.from_settings)
+        self.shows_address(of.server, of.from_settings)
             && match of.origin {
-                ServerOrigin::Delegation | ServerOrigin::NsSet | ServerOrigin::History => true,
+                ServerOrigin::Delegation | ServerOrigin::NsSet => true,
+                ServerOrigin::History => self.has_settings,
                 ServerOrigin::NotifyTarget => self.targets.contains(&of.server),
             }
+    }
+
+    /// Whether the settings of the resolver let the account see the address `server`. A look at a parent that
+    /// failed, or that asked another one, says nothing of the hints, so the ones in force count too.
+    pub(super) fn shows_address(&self, server: SocketAddr, from_settings: bool) -> bool {
+        self.has_settings || !from_settings && !self.hints.contains(&server.ip().to_canonical())
     }
 }
 

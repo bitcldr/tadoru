@@ -377,6 +377,6 @@ fn an_address_of_the_settings_is_marked() {
         ],
         missing: vec![missing(3, false), missing(4, true)],
     };
-    let expected = [1, 3].map(|last| SocketAddr::new(address(last), 53));
+    let expected = [1, 3, 4].map(|last| SocketAddr::new(address(last), 53));
     assert_eq!(from_settings(&servers), expected.into());
 }

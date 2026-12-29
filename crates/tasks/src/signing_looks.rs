@@ -25,7 +25,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
+use config::LooksReport;
 use config::{
     ConfigManager, LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, NotRolled,
     OldMark, OverrideError, SignedZone, StepAsk,
@@ -39,7 +39,6 @@ use resolver::look::{
 };
 use signer::{KeyFileId, ParentEvidence, pace};
 use state::SigningWait;
-use tadoru_core::SigningLooks;
 use tokio::sync::{mpsc, watch};
 use tokio::task::{Id, JoinSet};
 use tokio::time::Instant;
@@ -283,7 +282,7 @@ pub fn start(
     manager: Arc<ConfigManager>,
     clock: Arc<SharedClock>,
     service: DnsService,
-    report: Arc<ArcSwap<SigningLooks>>,
+    report: Arc<LooksReport>,
 ) -> SigningLooking {
     started(Arc::new(service), manager, clock, report)
 }
@@ -292,7 +291,7 @@ fn started<N: Network, S: Store>(
     network: Arc<N>,
     store: Arc<S>,
     clock: Arc<SharedClock>,
-    report: Arc<ArcSwap<SigningLooks>>,
+    report: Arc<LooksReport>,
 ) -> SigningLooking {
     let (stop, stopped) = watch::channel(false);
     // Made before the spawn, so an abort before the first poll of the task still publishes its end.

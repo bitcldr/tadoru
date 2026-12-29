@@ -164,6 +164,17 @@ async fn the_answer_has_nothing_of_the_private_key() {
 /// The token of a new account of `role` that can change the zones at `apexes`.
 #[cfg(debug_assertions)]
 pub(super) fn account(state: &api::ApiState, role: tadoru_core::Role, apexes: &[&str]) -> String {
+    account_with(state, role, &[], apexes)
+}
+
+/// The same with a level on each of `sections`.
+#[cfg(debug_assertions)]
+pub(super) fn account_with(
+    state: &api::ApiState,
+    role: tadoru_core::Role,
+    sections: &[(tadoru_core::rights::Section, tadoru_core::rights::Level)],
+    apexes: &[&str],
+) -> String {
     use state::Grants;
     use tadoru_core::rights::Level;
     let by = tadoru_core::Acting::cli("test", "test");
@@ -174,7 +185,7 @@ pub(super) fn account(state: &api::ApiState, role: tadoru_core::Role, apexes: &[
         .create_account(&name, role, None, None, state::Vouch::Host, &by, now);
     let account = account.unwrap().unwrap().id;
     let zone = |apex: &&str| (dns_proto::Name::from_text(apex).unwrap(), Level::Modify);
-    let grants = Grants::new([], apexes.iter().map(zone)).unwrap();
+    let grants = Grants::new(sections.iter().copied(), apexes.iter().map(zone)).unwrap();
     let holder = state::Holder::Account(&account);
     let set = state
         .auth

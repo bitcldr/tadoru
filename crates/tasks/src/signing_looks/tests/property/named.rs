@@ -1,7 +1,7 @@
 //! Random rollovers of the key that the parent names, the KSK or the CSK, on the same real parts. A person
 //! starts each one, changes the DS, cancels, goes back and states what is true.
 
-use config::{RolloverWord, SayRollover, SourcesSeen, StartRollover};
+use config::{LooksReport, Rests, RestsNow, RolloverWord, SayRollover, SourcesSeen, StartRollover};
 use truth::DsOf;
 
 use super::*;
@@ -60,13 +60,22 @@ impl World {
             zone: zone_id(),
             seen,
             word,
-            // Those of the last look. A choice needs none.
-            sources: Some(SourcesSeen {
-                mark: self.sources.mark,
-                named: self.sources.named.clone(),
-            }),
         };
-        let said = signing.say_of_rollover(&command, ("a", &Self::a_person()), &ask);
+        // Those of the last look. A choice needs none.
+        let judge = |_: &tadoru_core::SigningLooks| {
+            Some(Rests {
+                sources: SourcesSeen {
+                    mark: self.sources.mark,
+                    named: self.sources.named.clone(),
+                },
+                counts: true,
+            })
+        };
+        let rests = RestsNow {
+            report: &LooksReport::default(),
+            judge: &judge,
+        };
+        let said = signing.say_of_rollover(&command, ("a", &Self::a_person()), &ask, Some(rests));
         said.unwrap_or_else(|error| panic!("{error:?}\n{}", self.story()));
         match word {
             RolloverWord::Finish { .. } | RolloverWord::Cancel { .. } => self.takes_the_goal(),
@@ -149,7 +158,6 @@ impl World {
             if can && server.is_silent && !server.is_unknown && is_current {
                 words.push(RolloverWord::ServerIsCurrent {
                     at: truth::at(2, number),
-                    counts: true,
                 });
             }
         }
@@ -158,7 +166,8 @@ impl World {
             !parent.names.is_empty() && keys.all(|key| key == staying && key != leaving)
         };
         let parents = &self.truth.parents;
-        if self.truth.now >= self.edited
+        if step.takes_parent_statement()
+            && self.truth.now >= self.edited
             && parents.iter().any(|parent| parent.is_silent)
             && parents.iter().all(is_right)
         {

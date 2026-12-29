@@ -199,9 +199,14 @@ impl<S: Store> Writer<S> {
             waits.push(row);
         }
         let stage = judged.stage();
+        let lacks_servers_by_parent = shown.zone.lacks_parent_alone
+            && (judged.needs().iter()).any(|need| need.kind() != signer::WaitKind::Ds);
+        let lacks_parent = (judged.needs().iter())
+            .any(|need| need.kind() == signer::WaitKind::Ds && !need.missing().is_empty());
+        let parent_can_be_stated =
+            judged.parent_can_be_stated() && (lacks_parent || lacks_servers_by_parent);
         let mut of_step = shown.of_step.at(self.zone.step_mark());
         let can_be_stated = of_step.take(file, &shown.zone, judged.needs());
-        let needs_servers = (judged.needs().iter()).any(|need| need.kind() != signer::WaitKind::Ds);
         let mut of_needs: Vec<StepWait> = judged
             .needs()
             .iter()
@@ -242,7 +247,8 @@ impl<S: Store> Writer<S> {
             more_missing: 0,
             lacks_parent_servers: !shown.parent.now.is_listed
                 || shown.parent.now.servers.is_empty(),
-            lacks_servers_by_parent: needs_servers && shown.zone.lacks_parent_alone,
+            lacks_servers_by_parent,
+            parent_can_be_stated,
             can_be_stated: Vec::new(),
             edits: notice.map(|notice| edits_of(notice, shown.parent.is_judged())),
         });

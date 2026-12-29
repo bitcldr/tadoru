@@ -6,6 +6,7 @@
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use dns_proto::{Name, Serial};
 use signer::{KeyFileId, RolloverError};
@@ -14,18 +15,19 @@ use state::{
     SigningRollover, StoreError,
 };
 use tadoru_core::rights::Authority;
-use tadoru_core::{CommandId, UnixSeconds};
-use zone::ZoneId;
+use tadoru_core::{CommandId, SigningLooks, UnixSeconds};
+use zone::{Zone, ZoneId};
 
 use super::shown::{goal_of_now, mark_of};
 use super::{NotRolled, rolls_named_key};
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
+use crate::command::signing::looks_report::LooksReport;
 use crate::command::signing::preview::OverrideError;
 use crate::command::signing::renew::{shared, wrote_nothing};
 use crate::command::touched::in_time;
 use crate::command::witness::{apex_key, utc_text};
-use crate::command::{By, CommandError, KeyFileFault, Locked};
+use crate::command::{By, CommandError, ConfigManager, KeyFileFault, Locked};
 
 /// What a person says about the step of a rollover that the person saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,8 +36,27 @@ pub struct SayRollover {
     /// The mark of that step, from [`SignedZone::step_mark`].
     pub seen: String,
     pub word: RolloverWord,
-    /// What the look came from that the person saw. A statement needs it, and a choice of a goal does not.
-    pub sources: Option<SourcesSeen>,
+}
+
+/// What a statement rests on by the newest report of the looks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rests {
+    /// What that look came from.
+    pub sources: SourcesSeen,
+    /// Whether a look of this step has the server of the statement among those for which a person can speak.
+    /// Without it the audit has the statement and no wait ever counts it. The answer is the same in both cases,
+    /// so it tells nobody which server is asked. A statement about the parent does not use it.
+    pub counts: bool,
+}
+
+/// How to ask what a statement rests on. The caller has the rule, because this crate does not know what an
+/// account can see. The config manager asks it with its lock held and the report held still, so no other answer
+/// of a server comes between that judgment and the write.
+#[derive(Clone, Copy)]
+pub struct RestsNow<'a> {
+    pub report: &'a LooksReport,
+    /// `None` where nobody can state this now.
+    pub judge: &'a dyn Fn(&SigningLooks) -> Option<Rests>,
 }
 
 /// What the list of the servers of a look came from. The names are those of the look, and the mark is the one
@@ -56,14 +77,7 @@ pub enum RolloverWord {
     /// The old key stays, and the new one goes. `again` is as for [`Self::Finish`].
     Cancel { again: bool },
     /// The server at this address serves the version of the step, although it gives no answer.
-    ServerIsCurrent {
-        at: SocketAddr,
-        /// Whether a look of this step has the server among those for which a person can speak. The caller
-        /// asks it, because this crate has no report of a look. Without it the audit has the statement and
-        /// no wait ever counts it. The answer is the same in both cases, so it tells nobody which server
-        /// is asked.
-        counts: bool,
-    },
+    ServerIsCurrent { at: SocketAddr },
     /// The parent names the key that stays and no other one, although one of its servers gives no answer.
     ParentNamesStayingKeyAlone {
         /// The person also looked at the name servers that the parent names, and each of them has both
@@ -157,16 +171,15 @@ impl RolloverWord {
     /// The same word with its address as a look has it.
     fn canonical(self) -> Self {
         match self {
-            Self::ServerIsCurrent { at, counts } => Self::ServerIsCurrent {
+            Self::ServerIsCurrent { at } => Self::ServerIsCurrent {
                 at: SocketAddr::new(at.ip().to_canonical(), at.port()),
-                counts,
             },
             word => word,
         }
     }
 
     /// The word and the step as the audit keeps them. They tell two questions with one id apart. Whether
-    /// a statement counts is not of the question, and nobody hears it.
+    /// a statement counts is no part of it, and nobody hears it.
     fn said_at(self, seen: &str) -> String {
         let (word, more) = match self {
             Self::Finish { again } => (
@@ -177,7 +190,7 @@ impl RolloverWord {
                 String::from("cancel the rollover and keep the old key"),
                 again.then_some("start each wait again"),
             ),
-            Self::ServerIsCurrent { at, .. } => (
+            Self::ServerIsCurrent { at } => (
                 format!("the server {at} serves the version of the step"),
                 None,
             ),
@@ -190,6 +203,11 @@ impl RolloverWord {
         format!("{word}{more}{AT_THE_STEP}{seen}")
     }
 
+    /// Whether it speaks of the parent. Only the change of a key that the parent names takes such a word.
+    const fn is_of_parent(self) -> bool {
+        matches!(self, Self::ParentNamesStayingKeyAlone { .. })
+    }
+
     /// The goal that the word chooses, with whether it starts the waits of the same goal again.
     const fn chooses(self) -> Option<(GoalChoice, bool)> {
         match self {
@@ -199,8 +217,10 @@ impl RolloverWord {
         }
     }
 
+    /// `counts` is of a statement about a server ([`Rests::counts`]).
     fn write(
         self,
+        counts: bool,
         step: &SaidStep<'_>,
         store: &SerialWitness,
         basis: &SigningBasis,
@@ -209,10 +229,10 @@ impl RolloverWord {
         let done = match self {
             Self::Finish { .. } => store.choose_goal(step, GoalChoice::Finish, basis, now),
             Self::Cancel { .. } => store.choose_goal(step, GoalChoice::Cancel, basis, now),
-            Self::ServerIsCurrent { counts: false, .. } => {
+            Self::ServerIsCurrent { .. } if !counts => {
                 return store.state_nothing(step, basis, now);
             }
-            Self::ServerIsCurrent { at, .. } => {
+            Self::ServerIsCurrent { at } => {
                 match store.state_fact(step, SaidFact::Server(at), basis, now) {
                     // A refusal would say that a look asks this server, so the answer is the one of each other
                     // address.
@@ -295,7 +315,7 @@ impl SigningHandle<'_> {
     /// choice that is made already changes nothing and has no row.
     ///
     /// It needs a person with the right to change the zone, and an admin where the parent names the key
-    /// that rolls.
+    /// that rolls. A statement needs `rests`, and it is refused where that says no.
     ///
     /// # Errors
     ///
@@ -306,12 +326,64 @@ impl SigningHandle<'_> {
         id: &CommandId,
         (actor, by): (&str, &By),
         ask: &SayRollover,
+        rests: Option<RestsNow<'_>>,
     ) -> Result<String, SayRefused> {
         if !settings::zones::signing_is_open() {
             return Err(SayRefused::NotOpen);
         }
         let applying = (self.manager.hold_for(Purpose::Command)).map_err(CommandError::from)?;
-        applying.locked().say_of_rollover(id, (actor, by), ask)
+        applying
+            .locked()
+            .say_of_rollover(id, (actor, by), ask, rests)
+    }
+
+    /// The answer that the audit keeps of the command `id`, where `ask` is a repeat of it, else `None`. It takes
+    /// no lock and reads no look and no key, so a repeat waits for none of them. A word that is new, or whose row
+    /// has no end yet, goes to [`Self::say_of_rollover`], which asks each point again.
+    ///
+    /// # Errors
+    ///
+    /// [`SayRefused`], as that call gives it for the same row.
+    pub fn answer_about_rollover(
+        self,
+        id: &CommandId,
+        (actor, by): (&str, &By),
+        ask: &SayRollover,
+    ) -> Result<Option<String>, SayRefused> {
+        if !settings::zones::signing_is_open() {
+            return Err(SayRefused::NotOpen);
+        }
+        in_time(&by.1)?;
+        self.manager.ask_zone(by, &ask.zone)?;
+        self.manager.ask_role(by, ask.word.is_of_parent())?;
+        match self.manager.kept_answer(id, actor, ask) {
+            Ok((_, answer)) => Ok(answer),
+            Err(SayRefused::Override(OverrideError::NotSettled(_))) => Ok(None),
+            Err(refused) => Err(refused),
+        }
+    }
+}
+
+impl ConfigManager {
+    /// The zone of `ask`, and the answer of its command where the ledger has one of the same question. The caller
+    /// asks for the rights before.
+    fn kept_answer(
+        &self,
+        id: &CommandId,
+        actor: &str,
+        ask: &SayRollover,
+    ) -> Result<(Arc<Zone>, Option<String>), SayRefused> {
+        let word = ask.word.canonical();
+        let published = self.live.as_ref().map(|live| live.snapshot());
+        let at = (published.as_ref()).and_then(|published| shared(published, &ask.zone));
+        let at = at.ok_or_else(|| SayRefused::NotFree(ask.zone.clone()))?;
+        let row = self.control.signing_override(id);
+        let row = row.map_err(|error| OverrideError::Unknown(error.to_string()))?;
+        if row.is_some_and(|row| row.said != word.said_at(&ask.seen)) {
+            return Err(OverrideError::OtherCommand(id.clone()).into());
+        }
+        let answer = self.answer_to((id, actor, at.apex(), word.way()))?;
+        Ok((Arc::clone(at), answer))
     }
 }
 
@@ -321,32 +393,25 @@ impl Locked<'_> {
         id: &CommandId,
         (actor, by): (&str, &By),
         ask: &SayRollover,
+        rests: Option<RestsNow<'_>>,
     ) -> Result<String, SayRefused> {
         let (zone, word) = (&ask.zone, ask.word.canonical());
         in_time(&by.1)?;
         // Only a rollover of the key that the parent names takes a statement about the parent. So its
         // stored answer is for an admin too.
-        let is_of_parent = matches!(word, RolloverWord::ParentNamesStayingKeyAlone { .. });
-        self.ask_person(by, zone, is_of_parent)?;
-        if let RolloverWord::ServerIsCurrent { at, .. } = ask.word
+        self.ask_person(by, zone, word.is_of_parent())?;
+        if let RolloverWord::ServerIsCurrent { at } = ask.word
             && is_of_one_link(at)
         {
             return Err(SayRefused::OfOneLink(at));
         }
-        let published = self.live.as_ref().map(|live| live.snapshot());
-        let at = (published.as_ref()).and_then(|published| shared(published, zone));
-        let at = at.ok_or_else(|| SayRefused::NotFree(zone.clone()))?;
+        let (at, answer) = self.kept_answer(id, actor, ask)?;
+        if let Some(answer) = answer {
+            return Ok(answer);
+        }
         let apex = apex_key(at.apex());
         let said = word.said_at(&ask.seen);
         let asked = (id, actor, at.apex(), word.way());
-        let row = self.control.signing_override(id);
-        let row = row.map_err(CommandError::from)?;
-        if row.is_some_and(|row| row.said != said) {
-            return Err(OverrideError::OtherCommand(id.clone()).into());
-        }
-        if let Some(answer) = self.answer_to(asked)? {
-            return Ok(answer);
-        }
 
         if let Some(command) = self.owner().bar() {
             return Err(CommandError::NotSettled { command }.into());
@@ -359,7 +424,7 @@ impl Locked<'_> {
         if !is_settled || self.unsettled().of(zone).is_some() {
             return Err(SayRefused::NotFree(zone.clone()));
         }
-        let (step, chosen, tags) = self.step_of(at, by, word)?;
+        let (step, chosen, tags) = self.step_of(&at, by, word)?;
         if step.mark(&apex) != ask.seen {
             return Err(SayRefused::LookAgain(zone.clone()));
         }
@@ -369,14 +434,20 @@ impl Locked<'_> {
             return Ok(String::from(CHOSEN_ALREADY));
         }
 
+        // It lives until the write is done, so no look says something else before that.
+        let held = rests.filter(|_| word.chooses().is_none());
+        let held = held.map(|rests| (rests.judge, rests.report.hold()));
+        let mut counts = false;
         if word.chooses().is_none() {
             let signing = self.zones().signing();
             let is_same = |seen: &SourcesSeen| {
                 signing.sources_mark(zone, &seen.named).as_ref() == Some(&seen.mark)
             };
-            if !ask.sources.as_ref().is_some_and(is_same) {
+            let rests = held.as_ref().and_then(|(judge, looks)| judge(looks));
+            let Some(rests) = rests.filter(|rests| is_same(&rests.sources)) else {
                 return Err(SayRefused::OtherServers(zone.clone()));
-            }
+            };
+            counts = rests.counts;
         }
 
         let now = UnixSeconds::new(self.wall_now());
@@ -413,7 +484,11 @@ impl Locked<'_> {
             serial: step.brought,
             goal: step.goal_number(),
         };
-        match self.on_store(active, |store, basis| word.write(&step, store, basis, now)) {
+        let written = self.on_store(active, |store, basis| {
+            word.write(counts, &step, store, basis, now)
+        });
+        drop(held);
+        match written {
             Err(error)
                 if wrote_nothing(&error) || matches!(error, StoreError::SigningRefused { .. }) =>
             {
@@ -436,7 +511,7 @@ impl Locked<'_> {
     /// `word` about it.
     fn step_of(
         &self,
-        zone: &zone::Zone,
+        zone: &Zone,
         by: &By,
         word: RolloverWord,
     ) -> Result<(Step, Option<GoalChoice>, Vec<u16>), SayRefused> {
@@ -463,7 +538,7 @@ impl Locked<'_> {
             RolloverWord::ParentNamesStayingKeyAlone { .. } if !is_of_parent => {
                 return Err(SayRefused::NotOfTheParent(id.clone()));
             }
-            RolloverWord::ServerIsCurrent { at, .. } if at.port() == 0 => {
+            RolloverWord::ServerIsCurrent { at } if at.port() == 0 => {
                 return Err(SayRefused::NoPort);
             }
             _ => {}

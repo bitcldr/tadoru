@@ -520,10 +520,15 @@ impl DsKeys {
             });
         let fits_leaving = (whose.iter())
             .any(|whose| matches!(whose, Whose::Unread { fits_leaving, .. } if *fits_leaving));
+        // No person can say of a DS with the tag of the key that goes alone that it is of the other one.
+        let is_against = whose.contains(&Whose::Unread {
+            fits_leaving: true,
+            fits_staying: false,
+        });
         // One statement cannot speak for two keys, so each unread DS has to fit the one that stays.
         let all_fit = (whose.iter())
             .all(|whose| matches!(whose, Whose::Unread { fits_staying, .. } if *fits_staying));
-        let can_be_stated = is_named || all_fit;
+        let can_be_stated = !is_against && (is_named || all_fit);
         if stated && can_be_stated {
             None
         } else if fits_leaving {
@@ -548,9 +553,11 @@ fn is_computed(ds: &Ds<'_>) -> bool {
 impl ParentSeen {
     /// Whether no server of the parent names the key that goes, and each one names the key that
     /// stays or no key at all. `stated`: a person said that the parent names the key that stays, and
-    /// it alone. That fills silence and a list that is not whole. A DS of the key that goes, a reply
-    /// that nobody judged and a look that did not end win against it.
+    /// it alone. That fills silence and a list that is not whole, and it says whose an unread DS is that fits
+    /// both keys. It counts for no server where one is against it ([`Self::is_against_statement`]). A reply that
+    /// nobody judged and a look that did not end stay open with it.
     pub fn left(&self, keys: &DsKeys, stated: bool) -> Finding {
+        let stated = stated && !self.is_against_statement(keys);
         let list = (self.now).doubts(Missing::ParentServers, Missing::ParentNotEnded, stated);
         let servers = self.now.servers.iter().map(|(address, seen)| match seen {
             ParentServerSeen::Silent if stated => None,
@@ -563,6 +570,25 @@ impl ParentSeen {
             ParentServerSeen::Absent | ParentServerSeen::AbsentUnsigned => None,
         });
         Finding::of(list.into_iter().chain(servers))
+    }
+
+    /// Whether something that a server of the parent showed is against the statement that the parent names the key
+    /// that stays, and it alone. Where it is, that statement counts for nothing in this look, also not for
+    /// another server that is silent. Silence, and an answer that nobody judged, are against nothing.
+    pub fn is_against_statement(&self, keys: &DsKeys) -> bool {
+        self.now.servers.iter().any(|(address, seen)| match seen {
+            ParentServerSeen::Names(set) => keys.judged(*address, set, true).is_some(),
+            ParentServerSeen::TooMany => true,
+            ParentServerSeen::Silent
+            | ParentServerSeen::Unjudged
+            | ParentServerSeen::Absent
+            | ParentServerSeen::AbsentUnsigned => false,
+        })
+    }
+
+    /// Whether that statement would count now and leave nothing open at the parent.
+    pub fn can_be_stated(&self, keys: &DsKeys) -> bool {
+        self.left(keys, true).word == Word::Confirms
     }
 
     /// What a person has to change at the parent, `None` where it is right. A server with no DS needs

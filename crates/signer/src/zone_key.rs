@@ -7,6 +7,16 @@ use crate::error::SignError;
 use crate::key::KeyRole;
 use crate::key_file::{KeyFile, RolloverState, StoredKey};
 
+/// Whether a key of the role `role` in the state `state` signs `covered`.
+pub const fn signs(role: KeyRole, state: RolloverState, covered: Covered) -> bool {
+    match (role, state, covered) {
+        (KeyRole::Csk, RolloverState::Incoming | RolloverState::Active, _)
+        | (KeyRole::Ksk, RolloverState::Incoming | RolloverState::Active, Covered::Keys)
+        | (KeyRole::Zsk, RolloverState::Active, Covered::Rest) => true,
+        (KeyRole::Ksk, _, _) | (KeyRole::Zsk, _, _) | (_, RolloverState::Outgoing, _) => false,
+    }
+}
+
 /// Every key of a file goes into the DNSKEY set. The role and the state say what it signs.
 impl ZoneKey for StoredKey {
     fn dnskey(&self) -> &Dnskey<'static> {
@@ -14,12 +24,7 @@ impl ZoneKey for StoredKey {
     }
 
     fn signs(&self, covered: Covered) -> bool {
-        match (self.key().role(), self.state(), covered) {
-            (KeyRole::Csk, RolloverState::Incoming | RolloverState::Active, _)
-            | (KeyRole::Ksk, RolloverState::Incoming | RolloverState::Active, Covered::Keys)
-            | (KeyRole::Zsk, RolloverState::Active, Covered::Rest) => true,
-            (KeyRole::Ksk, _, _) | (KeyRole::Zsk, _, _) | (_, RolloverState::Outgoing, _) => false,
-        }
+        signs(self.key().role(), self.state(), covered)
     }
 
     fn sign(&self, octets: &[u8]) -> Result<Vec<u8>, NoSignature> {

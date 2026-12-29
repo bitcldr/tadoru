@@ -10,8 +10,8 @@ use std::net::{IpAddr, SocketAddr};
 use dns_proto::{Dnskey, Name, RData, RecordType};
 use resolver::Family;
 use resolver::look::{
-    Delegated, Heard, KeysReply, Missing, NamedServer, ParentReply, ParentServers, ServerReply,
-    SignedBy, Unasked, ZoneAddresses,
+    Delegated, Heard, KeysReply, Missing, NamedServer, ParentMissing, ParentReply, ParentServers,
+    ServerReply, SignedBy, Unasked, ZoneAddresses,
 };
 use signer::{KeyFile, KeysSeen, SeenServers, SoaSeen, StoredKey, ZoneAnswers, ZoneSeen};
 use zone::sign::{Covered, ZoneKey as _};
@@ -50,25 +50,36 @@ pub(crate) enum Naming {
     Open,
 }
 
-/// What `replies`, all replies of one look at the servers of `parent`, say about their own list.
-pub(crate) fn naming(parent: &ParentServers, replies: &[ParentReply]) -> Naming {
-    // A denial names no server, as an answer that nobody can read.
-    let refers =
-        |reply: &ParentReply| !matches!(reply.delegated, Delegated::Denied | Delegated::Unknown);
-    if !replies.iter().any(refers) {
-        return Naming::Open;
-    }
+/// Whether `reply` says who serves the zone. A denial names no server, as an answer that nobody can read.
+fn refers(reply: &ParentReply) -> bool {
+    !matches!(reply.delegated, Delegated::Denied | Delegated::Unknown)
+}
+
+/// Whether another address of the server of `one`, which this host cannot ask, said what that server says.
+pub(crate) fn is_said_beside(
+    parent: &ParentServers,
+    one: &ParentMissing,
+    replies: &[ParentReply],
+) -> bool {
     let refers_at = |address| {
         let mut replies = replies.iter();
         replies.any(|reply| reply.address == address && refers(reply))
     };
+    match one.is_above {
+        true => one.has_answered,
+        false => parent.beside(one).into_iter().any(refers_at),
+    }
+}
+
+/// What `replies`, all replies of one look at the servers of `parent`, say about their own list.
+pub(crate) fn naming(parent: &ParentServers, replies: &[ParentReply]) -> Naming {
+    if !replies.iter().any(refers) {
+        return Naming::Open;
+    }
     let mut naming = Naming::Whole;
     for one in &parent.missing {
         let is_said = match one.address {
-            Some(_) if one.why.is_of_this_host() => match one.is_above {
-                true => one.has_answered,
-                false => parent.beside(one).into_iter().any(refers_at),
-            },
+            Some(_) if one.why.is_of_this_host() => is_said_beside(parent, one, replies),
             _ if one.why == Unasked::NoReply => false,
             _ => return Naming::Open,
         };

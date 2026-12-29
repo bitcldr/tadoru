@@ -6,7 +6,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use config::ConfigManager;
 use pipeline::DnsService;
-use tadoru_core::{SigningLooks, SigningReport};
+use tadoru_core::SigningReport;
 use tasks::{resign, signing_looks};
 use zone_store::zone_clock::SharedClock;
 
@@ -22,7 +22,7 @@ pub(crate) fn start(
     live: &settings::Live,
     clock: &Arc<SharedClock>,
     service: DnsService,
-    reports: (Arc<ArcSwap<SigningReport>>, Arc<ArcSwap<SigningLooks>>),
+    reports: (Arc<ArcSwap<SigningReport>>, Arc<config::LooksReport>),
 ) -> SigningTasks {
     let (signing, looks) = reports;
     SigningTasks {

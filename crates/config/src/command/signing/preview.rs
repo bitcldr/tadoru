@@ -78,6 +78,9 @@ pub enum OverrideError {
     /// It was refused before its first write, so no row says it.
     #[error("nothing was changed: {0}")]
     Refused(String),
+    /// The store did not take its row, and nothing is done without one.
+    #[error("nothing was changed, because the audit did not take it: {0}")]
+    NotRecorded(String),
     /// Its row says that it was not carried out.
     #[error("the override {command} was not carried out: {problem}")]
     Failed { command: CommandId, problem: String },

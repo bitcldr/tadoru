@@ -428,6 +428,94 @@ async fn the_two_lists_are_said_apart() {
     assert!(marks().await.0);
 }
 
+/// Whether a person can state something about the parent is of each server of it, also of those that the bound of the
+/// report leaves out. It is so only where the statement fills something.
+/// Breaks: the bounded list says it. A parent that is right asks for a statement.
+#[tokio::test]
+async fn each_server_of_the_parent_says_whether_it_can_be_stated() {
+    let lab = Lab::cancel();
+    let can = async |answers: Vec<DsAnswer>| {
+        lab.parent_shows(answers);
+        let step = lab.step().await;
+        (step.parent_can_be_stated, step.more_missing)
+    };
+    let good = || names(&lab, &[Active]);
+    assert_eq!(can(vec![good()]).await, (false, 0));
+    assert_eq!(can(vec![good(), DsAnswer::Silent]).await, (true, 0));
+    let mut many = vec![DsAnswer::Silent; MOST_MISSING + 4];
+    assert_eq!(can(many.clone()).await, (true, 4));
+    let old = ds_of(&lab, Incoming);
+    let digest = dns_proto::DigestType::new(200);
+    let foreign = Ds::new(!old.key_tag(), old.algorithm(), digest, vec![7; 32]);
+    many.push(DsAnswer::Names(vec![foreign]));
+    lab.parent_shows(many);
+    let step = lab.step().await;
+    assert!(
+        !step.parent_can_be_stated && step.more_missing > 0,
+        "{step:?}"
+    );
+}
+
+/// Where a server above the parent keeps the names of the servers from being known, the step names it, because a
+/// person can only repair it. One whose name another address gave is no gap.
+/// Breaks: the step says that the list lacks something, and not who does. The servers of the zone above are left
+/// out.
+#[tokio::test]
+async fn a_server_that_hides_the_names_is_named() {
+    use resolver::look::Unasked;
+    let lab = Lab::cancel();
+    lab.store.rollover.lock().unwrap().goal = Some(goal(GoalChoice::Finish));
+    for (is_above, has_answered, why, is_named) in [
+        (true, false, Unasked::NoReply, true),
+        (false, false, Unasked::NoReply, true),
+        (true, false, Unasked::NoRoute, true),
+        (true, true, Unasked::NoRoute, false),
+    ] {
+        *lab.network.parent_lacks.lock().unwrap() = vec![ParentMissing {
+            server: name("ns9.test"),
+            address: Some(ip(77)),
+            why,
+            is_above,
+            has_answered,
+        }];
+        let step = lab.step().await;
+        let of = StepMissing {
+            doubt: StepDoubt::ParentSilent,
+            server: Some(StepServer::OfParent {
+                server: at(77),
+                from_settings: false,
+            }),
+        };
+        assert_eq!(step.missing.contains(&of), is_named, "{is_above}: {step:?}");
+        let has_list = |step: &StepLook| {
+            step.missing
+                .iter()
+                .any(|one| one.doubt == StepDoubt::Servers)
+        };
+        assert_eq!(has_list(&step), is_named, "{is_above}: {step:?}");
+    }
+}
+
+/// A look says which parent it asked, also where nobody of it answered.
+/// Breaks: a parent that gave no answer reads as one that a route covers. A route, or a name of local
+/// use, reads as the public parent.
+#[tokio::test]
+async fn a_look_says_which_parent_it_asked() {
+    use tadoru_core::AskedParent;
+    let lab = Lab::cancel();
+    let asked = async || lab.look(HOUR).await.report.asked_parent;
+    assert_eq!(asked().await, AskedParent::Public);
+    for (why, expected) in [
+        (NoLook::LocalUse, AskedParent::LocalUse),
+        (NoLook::Routed, AskedParent::Routed),
+        (NoLook::NoWalk, AskedParent::Public),
+        (NoLook::NoValidator, AskedParent::Public),
+    ] {
+        *lab.network.unasked.lock().unwrap() = Some(why);
+        assert_eq!(asked().await, expected);
+    }
+}
+
 /// The waits have their time, and one is over once the whole time is there. In a cancel, the wait of the old
 /// key stands beside the others until the key is ready, and the servers that hold it up are named.
 /// Breaks: a wait is over with time left. The wait of the old key is left out. It stands in each cancel. Its

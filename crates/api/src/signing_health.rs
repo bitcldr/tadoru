@@ -189,15 +189,17 @@ fn key_change_of(step: &StepLook, now: UnixSeconds) -> Option<KeyChangeCode> {
     let is_missing = |side| step.missing.iter().any(|one| side_of(one.doubt) == side);
     // Where nobody saw the parent, it can be right already, and its servers are what is missing.
     let has_edit = step.edits.as_ref().is_some_and(|edits| edits.parent_seen);
-    Some(if has_edit {
-        KeyChangeCode::ParentEdit
+    if has_edit {
+        Some(KeyChangeCode::ParentEdit)
     } else if is_missing(RolloverSideCode::Zone) {
-        KeyChangeCode::ZoneServer
+        Some(KeyChangeCode::ZoneServer)
     } else if is_missing(RolloverSideCode::Parent) {
-        KeyChangeCode::ParentServer
+        Some(KeyChangeCode::ParentServer)
     } else {
-        KeyChangeCode::Waits
-    })
+        // With each wait over, the server does the step at one of its next looks, and nobody has to act.
+        let is_open = step.waits.iter().any(|wait| !wait.is_over);
+        is_open.then_some(KeyChangeCode::Waits)
+    }
 }
 
 /// What a person reads for `why`. It names no server, because more people read this report than the zone.

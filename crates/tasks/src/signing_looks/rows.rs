@@ -343,8 +343,8 @@ impl<S: Store> Writer<S> {
             goal: self.zone.rollover_goal(),
             zone,
             parent,
-            // A person can say whose a DS with an unread digest is. No statement counts against a DS that
-            // this server reads.
+            // A person can say whose a DS with an unread digest is, where it fits both keys. No statement counts
+            // against a DS of the key that goes.
             stated: &stated,
             ready: rows.ready,
             is_new_zsk_unused: false,

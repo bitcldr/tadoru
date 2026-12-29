@@ -51,6 +51,7 @@ fn the_page_shows_the_rollover_of_a_zsk() {
         goal_since: None,
         has_version: true,
         stated: Vec::new(),
+        is_frozen: false,
         can_finish: true,
         can_cancel: true,
     };
@@ -80,6 +81,16 @@ fn the_page_shows_the_rollover_of_a_zsk() {
     assert_eq!(server.page().rollover, None);
 }
 
+/// The page says that a freeze stands, because no step comes before the thaw.
+/// Break: the freeze is not asked.
+#[test]
+fn the_page_says_that_a_freeze_holds_the_steps() {
+    let (_zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+    assert!(!server.rollover().is_frozen);
+    server.freeze();
+    assert!(server.rollover().is_frozen);
+}
+
 /// A rollover of the key that the parent names has no goal after a restore, so a person has to choose. A held
 /// zone takes no word.
 /// Breaks: no goal is the one to finish. A hold is not asked.
@@ -100,6 +111,7 @@ fn the_page_shows_the_rollover_of_the_key_that_the_parent_names() {
             goal_since: server.goal_since(),
             has_version: true,
             stated: Vec::new(),
+            is_frozen: false,
             can_finish: true,
             can_cancel: true,
         };

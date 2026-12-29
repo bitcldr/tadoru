@@ -7,6 +7,7 @@ use dns_proto::{Dnskey, Ds, Name, Serial};
 use signer::{DsError, KeyFile, KeyFileError, KeyRole, RolloverState, SigningAlgorithm};
 use state::SigningHold;
 use tadoru_core::Clock;
+use zone::sign::Covered;
 use zone::{Origin, ZoneId};
 
 use super::ds_gone::{LookRoute, NotYet};
@@ -121,6 +122,16 @@ impl PublicKey {
 
     pub const fn role_word(&self) -> &'static str {
         role_word(self.role)
+    }
+
+    /// Whether it signs the DNSKEY set.
+    pub const fn signs_keys(&self) -> bool {
+        signer::signs(self.role, self.state, Covered::Keys)
+    }
+
+    /// Whether it signs each other set of the zone.
+    pub const fn signs_rest(&self) -> bool {
+        signer::signs(self.role, self.state, Covered::Rest)
     }
 
     pub const fn state_word(&self) -> &'static str {
@@ -412,7 +423,13 @@ impl SigningHandle<'_> {
         let rows = file.as_ref().and_then(|_| self.manager.signing_rows());
         let rows = rows.filter(|rows| is_known && rows.lost.is_none());
         let is_signed = state == ShownState::Signed;
-        let rollover = rollover_shown(file.as_ref(), &facts.apex, rows.as_deref(), is_signed);
+        let is_frozen = matches!(applying.locked().files_held(id), freeze::Held::Frozen(_));
+        let rollover = rollover_shown(
+            file.as_ref(),
+            &facts.apex,
+            rows.as_deref(),
+            (is_signed, is_frozen),
+        );
         let ds_state = match (&file, &state) {
             _ if !is_known => DsState::Wait(DsWait::FactsUnknown),
             (Some(file), ShownState::Signed) => match &rows {
@@ -501,7 +518,7 @@ pub fn shown_with_no_server(
 }
 
 impl ParentKind {
-    const fn of(route: LookRoute) -> Self {
+    pub(super) const fn of(route: LookRoute) -> Self {
         match route {
             LookRoute::Ask => Self::Public,
             LookRoute::LocalUse => Self::LocalUse,

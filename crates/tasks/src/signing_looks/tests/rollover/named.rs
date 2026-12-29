@@ -412,45 +412,68 @@ async fn a_look_that_asks_no_parent_counts_no_statement() {
     assert_eq!(lab.row(WaitKind::Ds).proved_ms, before);
 }
 
-/// The parent has one more DS, with a digest that this server cannot read. By its tag it is of the key that
-/// goes, so the wait begins again at each look, until a person says that the parent names the other key
-/// alone. No statement speaks for a DS of that key that this server reads.
+/// Two CSKs with one key tag, as an import can bring them.
+fn twins() -> KeyFile {
+    let algorithm = NewKeyAlgorithm::Ed25519;
+    let mut seen = std::collections::HashMap::new();
+    loop {
+        let make = |state| StoredKey::generate(algorithm, KeyRole::Csk, state).unwrap();
+        let (old, new) = (make(Active), make(Incoming));
+        let of = |key: &StoredKey| key.key().dnskey().key_tag();
+        if let Some(old) = seen.remove(&of(&new)) {
+            let apex = name("example.test");
+            return KeyFile::new(1, &apex, algorithm.into(), KeyMode::Csk, vec![old, new]).unwrap();
+        }
+        seen.insert(of(&old), old);
+    }
+}
+
+/// The parent has one more DS, with a digest that this server cannot read. By its tag it can be of the key that
+/// goes, so the wait begins again at each look. Where both keys have that tag, a person can say whose it is. Where
+/// the key that goes alone has it, no statement speaks for it, and the wait stands until it is gone. No statement
+/// speaks for a DS of the key that goes that this server reads.
 /// Breaks: the reset at a reply of the parent does not know what a person said. A stated parent starts no
-/// wait again.
+/// wait again. The statement wins against the tag.
 #[tokio::test]
-async fn a_statement_speaks_for_a_digest_that_nobody_reads() {
-    let lab = Lab::chosen(doubled_csk(), GoalChoice::Finish, &[(1, Shows::Keys)]);
-    lab.look(Duration::ZERO).await;
-    lab.look(HOUR).await;
-    let proved = || lab.row(WaitKind::Ds).proved_ms;
-    assert!(proved() > 0);
-    {
-        let file = lab.store.look().file;
-        let old = file.keys()[0].key().ds(file.apex()).unwrap();
-        let unread = dns_proto::DigestType::new(5);
-        let ds = dns_proto::Ds::new(old.key_tag(), old.algorithm(), unread, vec![7; 32]);
-        let mut parent = lab.network.parent.lock().unwrap();
-        let DsAnswer::Names(set) = &mut parent[0].ds else {
-            panic!("no DS");
-        };
-        set.push(ds);
-    }
-    let both = lab.network.parent.lock().unwrap().clone();
-    for _ in 0..3 {
+async fn a_statement_speaks_for_an_unread_digest_of_both_keys_alone() {
+    for (file, has_one_tag) in [(twins(), true), (doubled_csk(), false)] {
+        let lab = Lab::chosen(file, GoalChoice::Finish, &[(1, Shows::Keys)]);
+        lab.look(Duration::ZERO).await;
         lab.look(HOUR).await;
-        assert_eq!(proved(), 0);
+        let proved = || lab.row(WaitKind::Ds).proved_ms;
+        assert!(proved() > 0);
+        let good = lab.network.parent.lock().unwrap().clone();
+        {
+            let file = lab.store.look().file;
+            let old = file.keys()[0].key().ds(file.apex()).unwrap();
+            let unread = dns_proto::DigestType::new(5);
+            let ds = dns_proto::Ds::new(old.key_tag(), old.algorithm(), unread, vec![7; 32]);
+            let mut parent = lab.network.parent.lock().unwrap();
+            let DsAnswer::Names(set) = &mut parent[0].ds else {
+                panic!("no DS");
+            };
+            set.push(ds);
+        }
+        let both = lab.network.parent.lock().unwrap().clone();
+        for _ in 0..3 {
+            let step = lab.look(HOUR).await.report.step.unwrap();
+            assert_eq!((proved(), step.parent_can_be_stated), (0, has_one_tag));
+        }
+        lab.states_the_parent();
+        lab.look(HOUR).await;
+        lab.look(HOUR).await;
+        assert_eq!(proved() > 0, has_one_tag);
+        lab.parent_names(&[&[Active, Incoming]]);
+        let step = lab.look(HOUR).await.report.step.unwrap();
+        assert_eq!((proved(), step.parent_can_be_stated), (0, false));
+        *lab.network.parent.lock().unwrap() = match has_one_tag {
+            true => both,
+            false => good,
+        };
+        lab.look(HOUR).await;
+        lab.look(HOUR).await;
+        assert!(proved() > 0);
     }
-    lab.states_the_parent();
-    lab.look(HOUR).await;
-    lab.look(HOUR).await;
-    assert!(proved() > 0);
-    lab.parent_names(&[&[Active, Incoming]]);
-    lab.look(HOUR).await;
-    assert_eq!(proved(), 0);
-    *lab.network.parent.lock().unwrap() = both;
-    lab.look(HOUR).await;
-    lab.look(HOUR).await;
-    assert!(proved() > 0);
 }
 
 /// The old key is not ready for the parent when a person cancels, because a server went back before. Its

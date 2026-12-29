@@ -459,6 +459,11 @@ impl ConfigManager {
         is_admin: bool,
     ) -> Result<(), CommandError> {
         self.ask_zone_held(by, id)?;
+        self.ask_role(by, is_admin)
+    }
+
+    /// The part of [`Self::ask_person`] that is of no zone.
+    pub(super) fn ask_role(&self, by: &By, is_admin: bool) -> Result<(), CommandError> {
         let missing = Touched::AdminOnly { needs: Word::Role };
         match by.1 != Authority::Server && (!is_admin || by.1.allows(&missing)) {
             true => Ok(()),

@@ -641,6 +641,45 @@ fn a_person_speaks_for_a_server_of_the_parent_that_nobody_reached() {
     }
 }
 
+/// A server of the parent has a DS of the key that goes. Then the statement about the parent counts for none of the
+/// waits, and it counts again once that DS is gone.
+/// Break: the statement still speaks for the servers that the parent names.
+#[test]
+fn a_statement_that_the_parent_contradicts_counts_for_no_wait() {
+    let file = csk();
+    let mut world = World::good(&file, FINISH, &[1]);
+    world.zone.servers.is_listed = false;
+    world.zone.lacks_parent_alone = true;
+    world
+        .parent
+        .now
+        .servers
+        .push((at(8), ParentServerSeen::Silent));
+    let about = world.judge(&file).unwrap().needs()[0].about();
+    let fact = StatedFact::ParentNamesStayingKeyAlone {
+        names_servers: true,
+    };
+    world.stated = vec![RolloverStatement { about, fact }];
+    let good = world.parent.now.servers[0].1.clone();
+    let old = ds(&file, 0);
+    let unread = Ds::new(old.key_tag(), old.algorithm(), DigestType::SM3, vec![7; 32]);
+    for bad in [old, unread] {
+        let set = DsSet::new(vec![ds(&file, 1), bad]).unwrap();
+        world.parent.now.servers[0].1 = ParentServerSeen::Names(set);
+        let judged = world.judge(&file).unwrap();
+        let open = judged
+            .needs()
+            .iter()
+            .filter(|need| need.word() != Word::Confirms);
+        assert_eq!(open.count(), 3, "{judged:?}");
+        assert!(!judged.parent_can_be_stated());
+        world.parent.now.servers[0].1 = good.clone();
+        let judged = world.judge(&file).unwrap();
+        assert!(judged.parent_can_be_stated());
+        assert!(matches!(world.next(&file), NextStep::Step { .. }));
+    }
+}
+
 /// One server of the parent shows both DS and the other one is silent. The silent one can lack the DS of
 /// the key that stays, so a person has to look before the old one goes.
 /// Break: the condition goes with the DS to add.

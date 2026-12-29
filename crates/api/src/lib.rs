@@ -230,7 +230,7 @@ pub struct ApiState {
     /// What the last look at the servers of each signed zone saw, for
     /// `GET /api/zones/{id}/signing`. `None` where the state is built by hand, and then the route
     /// names no server.
-    pub signing_looks: Option<Published<tadoru_core::SigningLooks>>,
+    pub signing_looks: Option<Arc<config::LooksReport>>,
     /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
     /// nothing probes, and then an entry reads as `active` or `waiting` on its clock.
     pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<tadoru_core::NegativeAnchor>>>,

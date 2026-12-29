@@ -17,6 +17,8 @@ use crate::secrets::hold::tests::Task;
 #[cfg(debug_assertions)]
 mod import;
 mod put_back;
+#[cfg(debug_assertions)]
+mod rollover;
 mod route;
 #[cfg(debug_assertions)]
 mod turn_on;

@@ -362,7 +362,9 @@ impl Locked<'_> {
         }
         self.carry_out(ask, kept, judged, version, clock).map(Some)
     }
+}
 
+impl ConfigManager {
     /// The answer to the override `asked` where the ledger knows its command, or `None` for a new one.
     pub(super) fn answer_to(
         &self,
@@ -391,7 +393,9 @@ impl Locked<'_> {
             AuditState::Unknown => Err(OverrideError::NotKnown(command.clone())),
         }
     }
+}
 
+impl Locked<'_> {
     /// Whether the look of `rests` still admits the end of the hold that `judged` found.
     fn still_admits(&self, rests: Rests<'_>, judged: &Judged) -> bool {
         let (stands, keys) = (&judged.stands, &*judged.keys);
@@ -777,7 +781,7 @@ impl Locked<'_> {
             Err(error) => error.to_string(),
         };
         match self.control.signing_override(row.command) {
-            Ok(None) => Err(OverrideError::Refused(error)),
+            Ok(None) => Err(OverrideError::NotRecorded(error)),
             Ok(Some(_)) | Err(_) => Err(self.fails(row, error, now)),
         }
     }

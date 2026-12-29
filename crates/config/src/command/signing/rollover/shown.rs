@@ -30,6 +30,8 @@ pub struct RolloverShown {
     pub has_version: bool,
     /// What a person stated for this step, and when.
     pub stated: Vec<(SaidFact, UnixSeconds)>,
+    /// The zone is frozen, so no step comes before a thaw, and only the wait of the old key counts.
+    pub is_frozen: bool,
     /// Whether a person can choose now that the new key stays.
     pub can_finish: bool,
     /// Whether a person can choose now that the old key stays.
@@ -106,12 +108,12 @@ fn rolling(file: &KeyFile) -> Option<(KeyRole, StageShown)> {
 }
 
 /// The rollover of the zone at `apex`, where its key file `file` is in one. `rows` is what the store
-/// says, and `serves` is whether the zone serves signed answers with no hold.
+/// says, `serves` is whether the zone serves signed answers with no hold, and `is_frozen` whether it is frozen.
 pub(in crate::command::signing) fn rollover_shown(
     file: Option<&KeyFile>,
     apex: &Name<'_>,
     rows: Option<&SigningRows>,
-    serves: bool,
+    (serves, is_frozen): (bool, bool),
 ) -> Option<RolloverShown> {
     let file = file?;
     let (role, stage) = rolling(file)?;
@@ -141,6 +143,7 @@ pub(in crate::command::signing) fn rollover_shown(
         goal_since: goal.map(|goal| goal.since),
         has_version: is_of_file && step.brought.is_some(),
         stated,
+        is_frozen,
         can_finish: can_choose,
         can_cancel: can_choose,
     })

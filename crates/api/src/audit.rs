@@ -602,9 +602,10 @@ fn read_entry(
         let Some((row, seen)) = found.transpose()?.flatten() else {
             return Ok(None);
         };
+        let said = viewer.said(&row.asked, seen.said);
         return Ok(viewer.overridden(row).map(|row| AuditEntry {
             shown: Some(seen.shown),
-            said: Some(seen.said),
+            said: Some(said),
             ..row.into()
         }));
     }

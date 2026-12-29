@@ -503,7 +503,7 @@ fn each_ds_set_gets_its_word() {
         (
             vec![old(SM3), new(SHA256)],
             unread(Word::OldAgain),
-            confirms(),
+            unread(Word::OldAgain),
         ),
         // The statement cannot say which one is of the key that goes.
         (
@@ -606,6 +606,49 @@ fn two_keys_with_one_tag_are_told_apart() {
     assert_eq!(both(&file, shown), (other, confirms()));
 }
 
+/// One server of the parent that is against a statement takes it from each other one, and the page then offers no
+/// statement. Silence, no DS at all and a DS that can be of either key leave it. An answer that nobody judged is
+/// against nothing, and no person can state something while it is there.
+/// Breaks: an unread DS of the key that goes leaves the statement. It takes it from its own server alone. Too many
+/// records read as silence.
+#[test]
+fn a_server_against_a_statement_takes_it_from_each_one() {
+    use ParentServerSeen::{Absent, Silent, TooMany, Unjudged};
+    let (file, twins) = (csk(), one_tag());
+    let set = |file: &KeyFile, of: &[(usize, DigestType)]| {
+        names(
+            of.iter()
+                .map(|(key, digest)| ds(file, *key, *digest))
+                .collect(),
+        )
+    };
+    let other = names(vec![ds(&csk_of(9), 0, SHA256)]);
+    for (file, server, is_against, can_be_stated) in [
+        (&file, set(&file, &[(1, SHA256)]), false, true),
+        (&file, set(&file, &[(1, SM3)]), false, true),
+        (&file, Absent, false, true),
+        (&file, set(&file, &[(0, SM3), (1, SHA256)]), true, false),
+        (&file, set(&file, &[(0, SHA256), (1, SHA256)]), true, false),
+        (&file, other, true, false),
+        (&file, TooMany, true, false),
+        (&file, Unjudged, false, false),
+        (&twins, set(&twins, &[(1, SM3), (1, SHA256)]), false, true),
+        (&twins, set(&twins, &[(0, SHA384)]), true, false),
+    ] {
+        let mut seen = parent(vec![Silent, server]);
+        let of = keys(file);
+        assert_eq!(seen.is_against_statement(&of), is_against, "{seen:?}");
+        assert_eq!(seen.can_be_stated(&of), can_be_stated, "{seen:?}");
+        let is_open = seen
+            .left(&of, true)
+            .missing
+            .contains(&Missing::ParentSilent(at(1)));
+        assert_eq!(is_open, is_against, "{seen:?}");
+        seen.now.is_ended = false;
+        assert!(!seen.can_be_stated(&of), "{seen:?}");
+    }
+}
+
 /// Break: let one silent server, or a list that is not whole, hide the DS that another one shows.
 #[test]
 fn the_worst_server_gives_the_word_of_the_parent() {
@@ -636,12 +679,12 @@ fn the_worst_server_gives_the_word_of_the_parent() {
         (
             vec![old(), Silent, new()],
             found(Word::OldAgain, &[leaving(1), silent(2)]),
-            found(Word::OldAgain, &[leaving(1)]),
+            found(Word::OldAgain, &[leaving(1), silent(2)]),
         ),
         (
             vec![Silent, old()],
             found(Word::OldAgain, &[silent(1), leaving(2)]),
-            found(Word::OldAgain, &[leaving(2)]),
+            found(Word::OldAgain, &[silent(1), leaving(2)]),
         ),
     ] {
         let mut seen = parent(servers);
@@ -652,7 +695,9 @@ fn the_worst_server_gives_the_word_of_the_parent() {
         part.word = plain.word.max(Word::Silent);
         part.missing.insert(0, Missing::ParentServers);
         assert_eq!(seen.left(&of, false), part, "{seen:?}");
-        assert_eq!(seen.left(&of, true), stated, "{seen:?}");
+        // A word that a server is against counts for nothing.
+        let held = if stated == confirms() { &stated } else { &part };
+        assert_eq!(&seen.left(&of, true), held, "{seen:?}");
         // No word of a person counts for a look that did not end.
         seen.now.is_listed = true;
         seen.now.is_ended = false;
