@@ -155,7 +155,7 @@ fn a_key_that_cannot_be_used_takes_no_other_down() {
         json!({"kid": "enc", "kty": "RSA", "use": "enc", "alg": "RSA-OAEP"}),
         json!({"kid": "oct", "kty": "oct", "k": "AAAA"}),
         json!(7),
-        with(Signer::Ed.jwk(), json!({"x": "AAAA"})),
+        with(Signer::Ed.jwk(), json!({"kid": "old", "x": "AAAA"})),
         Signer::Ed.jwk(),
     ]);
     let token = Signer::Ed.token(&Signer::Ed.header().to_string(), &claims().to_string());

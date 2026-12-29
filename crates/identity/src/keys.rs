@@ -158,13 +158,17 @@ impl KeySet {
                 .iter()
                 .filter(|entry| kid.is_none() || entry.kid.as_deref() == kid)
         };
+        // A key of this name that cannot be used can be the one that the provider means, so beside
+        // a good one it leaves the choice open.
+        let mut beside = named();
+        let unclear = kid.is_some() && beside.any(|entry| entry.key.is_err());
         let mut fitting = named()
             .filter_map(|entry| entry.key.as_ref().ok())
             .filter(|key| key.algorithm() == algorithm);
         if let Some(key) = fitting.next() {
             return match fitting.next() {
-                None => Ok(key),
-                Some(_) => Err(NoKey::Ambiguous),
+                None if !unclear => Ok(key),
+                _ => Err(NoKey::Ambiguous),
             };
         }
         if kid.is_none() || named().next().is_none() {

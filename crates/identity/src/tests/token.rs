@@ -284,6 +284,14 @@ fn a_token_has_one_key_or_none() {
     let two = Err(TokenProblem::KeyAmbiguous(Kid::Sent));
     assert_eq!(read(&named, vec![ed.clone(), twin.clone()]), two);
     assert_eq!(read(&named, vec![twin.clone(), ed.clone()]), two);
+    // A key of the same name that cannot be used leaves the choice open too. One of another name
+    // does not. Break: drop the keys that cannot be used before the count.
+    let broken = json!({"kid": "ed", "kty": "oct", "k": "c2VjcmV0"});
+    assert_eq!(read(&named, vec![ed.clone(), broken.clone()]), two);
+    assert_eq!(read(&named, vec![broken.clone(), ed.clone()]), two);
+    assert_eq!(read(&nameless, vec![ed.clone(), broken]), Ok(()));
+    let other = json!({"kid": "other", "kty": "oct", "k": "c2VjcmV0"});
+    assert_eq!(read(&named, vec![other, ed.clone()]), Ok(()));
     // One name at two kinds is no doubt, because the algorithm picks the kind.
     let same_name = with(rsa.clone(), json!({"kid": "ed"}));
     assert_eq!(read(&named, vec![same_name, ed.clone()]), Ok(()));
