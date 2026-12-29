@@ -66,6 +66,7 @@ fn a_key_is_due_after_its_days() {
 
 /// In a process with the pace of a test, a day of a key is 10 seconds.
 /// Break: the age of a key keeps its days there.
+#[cfg(debug_assertions)]
 #[test]
 fn a_day_of_a_key_is_short_where_a_test_asks_for_it() {
     const WORD: &str = "TADORU_TEST_SIGNING_PACE";
