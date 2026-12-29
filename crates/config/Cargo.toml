@@ -91,6 +91,8 @@ test-support = [
 # The hooks of the rules of the files that the tests of the applier set. Each needs debug
 # assertions too.
 settings = { workspace = true, features = ["test-support"] }
+# The length of a day of a wait, which a test of a key change makes short. It needs debug assertions too.
+signer = { workspace = true, features = ["test-support"] }
 # The tests that hold the answer that a start recovers to the answer of a landing start one change
 # under one command id in two copies of a root.
 state = { workspace = true, features = ["test-support"] }
