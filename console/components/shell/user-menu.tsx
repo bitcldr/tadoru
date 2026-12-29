@@ -1,4 +1,3 @@
-import { useMutation } from "@tanstack/react-query"
 import { useLocation } from "@tanstack/react-router"
 import { RiLogoutBoxRLine, RiMore2Line, RiPaletteLine, RiUserLine } from "@remixicon/react"
 import { useState } from "react"
@@ -22,10 +21,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar"
 import { useTheme } from "@/contexts/theme"
-import { useLeaveGuard } from "@/contexts/unsaved"
-import { SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
-import { logOutChange } from "@/lib/api/session"
-import { failed } from "@/lib/feedback/toast"
+import { useLogOut } from "@/hooks/use-log-out"
 import { ACCOUNT_PATH, isCurrentPage } from "@/lib/navigation"
 import { sessionEnd } from "@/lib/session/end"
 import type { Session } from "@/lib/session/store"
@@ -47,20 +43,10 @@ export function UserMenu({ session }: { session: Session }) {
   const { isMobile, setOpenMobile } = useSidebar()
   const pathname = useLocation({ select: (location) => location.pathname })
   const { theme, setTheme } = useTheme()
-  const { leave } = useLeaveGuard()
+  const logOut = useLogOut()
   // The time when the menu opened, so the end of the session shows with its
   // date when it falls on another day.
   const [openedAt, setOpenedAt] = useState<number | null>(null)
-  const { mutateAsync: logOut } = useMutation(logOutChange())
-
-  // On success, the store is empty, and the dashboard layout opens the login
-  // page. A refusal keeps the session and shows the problem. A logout that a
-  // newer login stopped shows nothing. While the page holds changes that are
-  // not saved, it asks first, and the logout runs only after "Leave".
-  async function onLogOut() {
-    const answer = await logOut()
-    if (!answer.ok && answer.problem.type !== SUPERSEDED_PROBLEM_TYPE) failed(answer.problem, t)
-  }
 
   // The first letter of the name, the name and the role, on the button and
   // at the top of the menu.
@@ -141,7 +127,7 @@ export function UserMenu({ session }: { session: Session }) {
               </DropdownMenuSub>
             )}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => leave(() => void onLogOut())}>
+            <DropdownMenuItem onClick={logOut}>
               <RiLogoutBoxRLine aria-hidden="true" />
               {t("userMenu.logOut")}
             </DropdownMenuItem>

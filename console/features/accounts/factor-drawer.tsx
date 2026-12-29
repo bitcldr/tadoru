@@ -1,11 +1,10 @@
 import { useMutation } from "@tanstack/react-query"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { FormDrawer } from "@/components/forms/form-drawer"
 import { FactorQr } from "@/features/accounts/factor-qr"
 import { CodesStep, ExpiredStep, LostStep, PasswordStep, ScanStep, UnknownStep } from "@/features/accounts/factor-steps"
-import type { Busy } from "@/features/accounts/form"
 import { factorTurnOn, takeSecret } from "@/features/accounts/reads"
 import { usePageHide } from "@/hooks/use-page-hide"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -50,6 +49,9 @@ function withoutSecret(step: Step): Step {
   return step.kind === "unknown" ? { kind: "unknown", seed: null } : step
 }
 
+// Which step shows, and whether a request of it is on its way.
+export type Progress = { step: Step["kind"]; busy: boolean }
+
 type FactorDrawerProps = {
   account: string
   user: string
@@ -65,20 +67,30 @@ type FactorDrawerProps = {
 // can read them again.
 export function FactorDrawer({ account, user, open, onClose, finalFocus }: FactorDrawerProps) {
   const { t } = useTranslation()
-  const [busy, setBusy] = useState(false)
   return (
     <FormDrawer open={open} title={t("factor.turnOnTitle")} onClose={onClose} finalFocus={finalFocus}>
-      <FactorSteps account={account} user={user} open={open} busy={busy} setBusy={setBusy} onClose={onClose} />
+      <FactorSteps account={account} user={user} open={open} onClose={onClose} />
     </FormDrawer>
   )
 }
 
-function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omit<FactorDrawerProps, "finalFocus">) {
+type FactorStepsProps = Omit<FactorDrawerProps, "finalFocus"> & {
+  // Follows the steps, for a page that must not go while one of them shows.
+  onProgress?: (progress: Progress) => void
+}
+
+// The steps, for the drawer and for the page of a session that can only turn the factor on. `onClose` runs
+// where nothing is left to do.
+export function FactorSteps({ account, user, open, onProgress, onClose }: FactorStepsProps) {
   const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<Step>({ kind: "password", again: false })
   const { mutateAsync: send, reset } = useMutation(factorTurnOn())
   const alive = useUnmountSignal()
   const seed = seedOf(step)
+  const { kind } = step
+  // Before the browser paints, so the page knows it with the step.
+  useLayoutEffect(() => onProgress?.({ step: kind, busy }), [onProgress, kind, busy])
   // A first code had an uncertain end, so the factor can be on, also where a read then says that it is off:
   // the server can still write it. No text may then tell the user to delete the entry in the app.
   const [unsure, setUnsure] = useState(false)
@@ -216,7 +228,7 @@ function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omi
         />
       )
     case "lost":
-      return <LostStep key="lost" />
+      return <LostStep key="lost" onDone={onClose} />
     case "unknown":
       return <UnknownStep key="unknown" busy={busy} onAsk={() => whileBusy(askAgain)} />
   }

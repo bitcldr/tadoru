@@ -171,10 +171,12 @@ const rightsReads = latest()
 // because an admin can have changed the rights. The store then holds the new rights, and the pages and
 // the parts that they do not give go away. The session goes on, with its generation. A read that fails
 // changes nothing, and the next refusal reads again. A 401 ends the session, as for any call. refusal
-// names the request that was refused (setForbiddenHandler).
+// names the request that was refused (setForbiddenHandler). It is null for a session that has to turn a second
+// factor on first. The setting of the server decides that, and it can change back and forth with the same
+// rights, so each such refusal reads.
 export async function readRightsAgain(
   sentUnder: number,
-  refusal: string,
+  refusal: string | null,
   send?: typeof fetch,
   deadline = READ_DEADLINE_MS,
 ): Promise<void> {
@@ -185,8 +187,10 @@ export async function readRightsAgain(
     explained.generation = generation
     explained.refusals.clear()
   }
-  if (explained.refusals.has(refusal)) return
-  explained.refusals.add(refusal)
+  if (refusal !== null) {
+    if (explained.refusals.has(refusal)) return
+    explained.refusals.add(refusal)
+  }
   if (rereading?.generation !== generation) {
     const mine = { generation, done: rereadRights(generation, send, deadline) }
     rereading = mine
@@ -330,12 +334,14 @@ function toSession(identity: Identity, answer: unknown): Session {
     csrf,
     expires_at: expiresAt,
     rights,
+    must_enroll: mustEnroll,
     second_factor_since: secondFactorSince,
     recovery_codes_left: recoveryCodesLeft,
   } = answer as Record<string, unknown>
   return {
     identity,
     ...(isRights(rights) ? { rights: toRights(rights) } : {}),
+    ...(mustEnroll === true ? { mustEnroll } : {}),
     csrf: typeof csrf === "string" ? csrf : undefined,
     ...(typeof expiresAt === "number" ? { expiresAt } : {}),
     ...(typeof secondFactorSince === "number" ? { secondFactorSince } : {}),

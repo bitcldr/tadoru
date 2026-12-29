@@ -149,6 +149,14 @@ export function lacksRight(problem: Problem): boolean {
   return problem.status === 403 && NO_RIGHT_PROBLEM_TYPES.includes(problem.type)
 }
 
+// The server asks the account of the session for a second factor, and it has none. It refuses each request but
+// the ones that turn it on, the read of the session and the logout.
+export const ENROLLMENT_NEEDED_PROBLEM_TYPE = "/problems/enrollment-needed"
+
+export function needsEnrollment(problem: Problem): boolean {
+  return problem.status === 403 && problem.type === ENROLLMENT_NEEDED_PROBLEM_TYPE
+}
+
 export type ConsoleProblemType =
   | typeof NETWORK_PROBLEM_TYPE
   | typeof BAD_BODY_PROBLEM_TYPE

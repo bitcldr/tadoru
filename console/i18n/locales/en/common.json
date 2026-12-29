@@ -46,6 +46,15 @@
     "wrongBefore": "Before this login, somebody entered {{count, number}} wrong codes with your password. If that was not you, <account>change your password</account>.",
     "closeWrongBefore": "Close the notice of wrong codes"
   },
+  "mustEnroll": {
+    "intro": "This server asks your account for a second factor. The console opens after these three steps.",
+    "who": "You are logged in as {{name}}.",
+    "open": "Open the console",
+    "notOpen": "The console cannot open yet",
+    "notOpenHelp": "The server did not say what your account can do. The second factor is on. Click the button again.",
+    "leaveTitle": "Leave without the recovery codes?",
+    "leaveText": "The second factor is on, and the server shows these codes only now."
+  },
   "factor": {
     "title": "Second factor",
     "off": "A second factor is a code of six digits that an app on your phone shows. With it on, somebody who knows your password still cannot log in.",

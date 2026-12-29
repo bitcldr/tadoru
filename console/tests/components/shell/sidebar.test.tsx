@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, test } from "vitest"
 
 import { DashboardFrame } from "@/components/shell/dashboard-frame"
-
+import { EnrollGate } from "@/features/accounts/must-enroll"
 import { keys } from "@/lib/api/keys"
 import { HELP_URL } from "@/lib/help"
 
@@ -27,7 +27,7 @@ afterEach(clearCookie)
 
 function Frame() {
   return (
-    <DashboardFrame>
+    <DashboardFrame gate={EnrollGate}>
       <p>The page</p>
     </DashboardFrame>
   )

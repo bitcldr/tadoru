@@ -4,11 +4,11 @@ import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
 import { CopyArea } from "@/components/forms/copy-area"
-import { FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { TextField } from "@/components/forms/text-field"
 import { Button } from "@/components/ui/button"
 import { type Busy, OwnProof } from "@/features/accounts/form"
 import { factorBegin, takeSecret } from "@/features/accounts/reads"
+import { PageOnly, StepBody, StepCancel, StepFooter } from "@/features/accounts/step-parts"
 import { useFieldFocus } from "@/features/accounts/use-field-focus"
 import { useOwnProof } from "@/features/accounts/use-own-proof"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
@@ -97,19 +97,19 @@ export function PasswordStep({ account, again, unsure, open, busy, setBusy, onSe
 
   return (
     <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-1 flex-col">
-      <FormDrawerBody>
+      <StepBody>
         <StepTitle focused={again}>{t("factor.passwordStep")}</StepTitle>
         <ProblemLines problem={problem} id={problemId} />
         <fieldset disabled={busy} className="flex flex-col gap-4">
           <OwnProof own={own} help="factor.passwordHelp" />
         </fieldset>
-      </FormDrawerBody>
-      <FormDrawerFooter edited={own.typed !== ""} sending={busy}>
-        <FormDrawerCancel />
+      </StepBody>
+      <StepFooter edited={own.typed !== ""} sending={busy}>
+        <StepCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("factor.next")}
         </Button>
-      </FormDrawerFooter>
+      </StepFooter>
     </form>
   )
 }
@@ -157,7 +157,7 @@ export function ScanStep({ secret, code: picture, unsure, open, busy, onCode }: 
 
   return (
     <form onSubmit={(event) => void onSubmit(event)} className="flex min-h-0 flex-1 flex-col">
-      <FormDrawerBody>
+      <StepBody>
         <StepTitle>{t("factor.scanStep")}</StepTitle>
         <ProblemLines problem={problem} id={problemId} />
         <p className="text-sm">{t("factor.scan")}</p>
@@ -178,13 +178,13 @@ export function ScanStep({ secret, code: picture, unsure, open, busy, onCode }: 
             inputRef={inputRef}
           />
         </fieldset>
-      </FormDrawerBody>
-      <FormDrawerFooter edited sending={busy} armed={unsure ? LEAVES_UNSURE : LEAVES_OFF}>
-        <FormDrawerCancel />
+      </StepBody>
+      <StepFooter edited sending={busy} armed={unsure ? LEAVES_UNSURE : LEAVES_OFF}>
+        <StepCancel />
         <Button type="submit" disabled={busy} aria-busy={busy}>
           {t("factor.turnOn")}
         </Button>
-      </FormDrawerFooter>
+      </StepFooter>
     </form>
   )
 }
@@ -207,7 +207,7 @@ export function CodesStep({ title, about, codes, ended, user, onKept }: CodesSte
   const save = () => downloadText(`${t("factor.fileTitle", { name: user })}\n\n${list}\n`, t("factor.fileName"))
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <FormDrawerBody>
+      <StepBody>
         <StepTitle>{title}</StepTitle>
         <p id={`${id}-once`} className="text-sm">
           {about}
@@ -217,13 +217,13 @@ export function CodesStep({ title, about, codes, ended, user, onKept }: CodesSte
           {t("factor.download")}
         </Button>
         {ended === 0 ? null : <p className="text-sm">{t("factor.ended", { count: ended })}</p>}
-      </FormDrawerBody>
-      <FormDrawerFooter edited armed={LOSES_CODES}>
-        <FormDrawerCancel word="close" />
+      </StepBody>
+      <StepFooter edited armed={LOSES_CODES}>
+        <StepCancel word="close" />
         <Button type="button" onClick={onKept}>
           {t("factor.kept")}
         </Button>
-      </FormDrawerFooter>
+      </StepFooter>
     </div>
   )
 }
@@ -234,14 +234,14 @@ type PlainStepProps = { title: string; busy?: boolean; children: ReactNode; acti
 export function PlainStep({ title, busy = false, children, action }: PlainStepProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <FormDrawerBody>
+      <StepBody>
         <StepTitle>{title}</StepTitle>
         {children}
-      </FormDrawerBody>
-      <FormDrawerFooter edited={false} sending={busy}>
-        <FormDrawerCancel word="close" />
+      </StepBody>
+      <StepFooter edited={false} sending={busy}>
+        <StepCancel word="close" />
         {action}
-      </FormDrawerFooter>
+      </StepFooter>
     </div>
   )
 }
@@ -260,10 +260,15 @@ export function ExpiredStep({ unsure, onAgain }: ExpiredStepProps) {
 }
 
 // The factor is on, and the answer with the recovery codes got lost.
-export function LostStep() {
+export function LostStep({ onDone }: { onDone: () => void }) {
   const { t } = useTranslation()
+  const open = (
+    <PageOnly>
+      <Button onClick={onDone}>{t("mustEnroll.open")}</Button>
+    </PageOnly>
+  )
   return (
-    <PlainStep title={t("factor.lostTitle")}>
+    <PlainStep title={t("factor.lostTitle")} action={open}>
       <p className="text-sm">{t("factor.lost")}</p>
     </PlainStep>
   )

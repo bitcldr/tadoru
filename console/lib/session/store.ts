@@ -34,6 +34,9 @@ export type Session = {
   identity: Identity
   // An older server sends none, and the role then decides (rights.ts).
   rights?: Rights
+  // The server asks this account for a second factor that it does not have. Until one is on, the session can
+  // only turn it on and log out, and its rights are empty.
+  mustEnroll?: true
   csrf?: string
   expiresAt?: number
   // Since when the second factor is on, in seconds since the Unix epoch. Absent where none is on.

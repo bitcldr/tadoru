@@ -20,6 +20,7 @@ import { afterEach, test, vi } from "vitest"
 
 import { Providers } from "@/components/providers"
 import { DashboardFrame } from "@/components/shell/dashboard-frame"
+import { EnrollGate } from "@/features/accounts/must-enroll"
 import { makeQueryClient } from "@/lib/api/query-client"
 import { parseSearch, stringifySearch } from "@/lib/nav-target"
 import * as session from "@/lib/session/store"
@@ -44,7 +45,7 @@ function renderFrame() {
     getParentRoute: () => root,
     id: "dashboard",
     component: () => (
-      <DashboardFrame>
+      <DashboardFrame gate={EnrollGate}>
         <Outlet />
       </DashboardFrame>
     ),

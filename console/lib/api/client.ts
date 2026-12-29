@@ -9,6 +9,7 @@ import {
   consoleProblem,
   endsSession,
   lacksRight,
+  needsEnrollment,
   NETWORK_PROBLEM_TYPE,
   type Problem,
   problemOf,
@@ -77,8 +78,9 @@ function refuseSession(generation: number): void {
 }
 
 // Gets the generation as UnauthorizedHandler does, and the request that the server refused because the
-// account has no right to it: its method, its path and the type of the problem.
-type ForbiddenHandler = (generation: number, refusal: string) => void
+// account has no right to it: its method, its path and the type of the problem. It is null where the session
+// has to turn a second factor on first.
+type ForbiddenHandler = (generation: number, refusal: string | null) => void
 
 let onForbidden: ForbiddenHandler | null = null
 
@@ -121,7 +123,8 @@ client.interceptors.request.use((request, options) => {
 // call with no generation runs no handler, so it fails safe. The problem of
 // a 403, and of a 401 to a call with refusedSetting, comes from a clone, so
 // the client still reads the body. A 403 for a right that the account does not
-// have runs the handler of a refusal, because the rights can have changed.
+// have runs the handler of a refusal, because the rights can have changed. So does one
+// for a second factor that the server asks for.
 client.interceptors.response.use(async (response, request, options) => {
   const meta: ClientMeta | undefined = (options as { meta?: ClientMeta }).meta
   const generation = generations.get(options)
@@ -133,6 +136,7 @@ client.interceptors.response.use(async (response, request, options) => {
   if (response.status === 403) {
     const refused = await toProblem(response.clone())
     if (endsSession(refused)) refuseSession(generation)
+    if (needsEnrollment(refused)) onForbidden?.(generation, null)
     if (lacksRight(refused)) {
       onForbidden?.(generation, `${request.method} ${new URL(request.url).pathname} ${refused.type}`)
     }

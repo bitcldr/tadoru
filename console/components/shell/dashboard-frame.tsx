@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useRef } from "react"
+import { type ComponentType, type ReactNode, useEffect, useRef } from "react"
 
 import { Loading } from "@/components/feedback/states"
 import { ContractLine } from "@/components/shell/contract-line"
@@ -17,7 +17,13 @@ import { useSessionState } from "@/contexts/session"
 import { UnsavedProvider } from "@/contexts/unsaved"
 import { leaveSession } from "@/lib/api/end-session"
 import { loginAddress } from "@/lib/session/login-address"
+import type { Session } from "@/lib/session/store"
 import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
+
+type DashboardFrameProps = Readonly<{
+  gate: ComponentType<{ session: Session; children: ReactNode }>
+  children: ReactNode
+}>
 
 // The frame of every page but login and setup: the sidebar, the top bar, the contract line and the
 // guard of the page.
@@ -37,7 +43,9 @@ import { sidebarOpenFromCookie } from "@/lib/sidebar-state"
 // The sidebar shows only with a session, which exists only in the browser.
 // So the frame can read the sidebar cookie here, before the first paint of
 // the sidebar, and the static HTML never holds it.
-export function DashboardFrame({ children }: Readonly<{ children: React.ReactNode }>) {
+// `Gate` stands in front of all of it, for a session that the server lets do one thing alone. It draws its own
+// page or the frame, and a frame that it does not draw reads nothing.
+export function DashboardFrame({ gate: Gate, children }: DashboardFrameProps) {
   const state = useSessionState()
   const navigate = useNavigate()
   const client = useQueryClient()
@@ -65,33 +73,35 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
   if (state.kind === "none") return null
 
   return (
-    <UnsavedProvider>
-      <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
-        <ShellSidebar session={state.session} />
-        {/* A page that fits the window (Page) makes the panel as high as the window, less its margin.
+    <Gate session={state.session}>
+      <UnsavedProvider>
+        <SidebarProvider defaultOpen={sidebarOpenFromCookie(document.cookie)}>
+          <ShellSidebar session={state.session} />
+          {/* A page that fits the window (Page) makes the panel as high as the window, less its margin.
             The primitive gives the panel a left margin when the sidebar
             hides fully. The rail of icons keeps its own room, so the margin
             goes, and the icons have 1rem on each side. */}
-        <SidebarInset className="fit:has-data-[page=fit]:h-[calc(100svh-1rem)] min-w-0 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:peer-data-[collapsible=icon]:ml-0">
-          <ContractLine className="md:rounded-t-xl" />
-          <BlockingProvider>
-            <CrumbProvider>
-              <TopBar />
-              {/* The toast of a newer release reads GET /api/info, which is not open, so it
+          <SidebarInset className="fit:has-data-[page=fit]:h-[calc(100svh-1rem)] min-w-0 md:peer-data-[variant=inset]:peer-data-[state=collapsed]:peer-data-[collapsible=icon]:ml-0">
+            <ContractLine className="md:rounded-t-xl" />
+            <BlockingProvider>
+              <CrumbProvider>
+                <TopBar />
+                {/* The toast of a newer release reads GET /api/info, which is not open, so it
                   mounts only here, with a session. */}
-              <ReleaseToast />
-              <WrongCodes count={state.session.wrongCodesBefore} onClosed={() => pageRef.current?.focus()} />
-              <div
-                ref={pageRef}
-                tabIndex={-1}
-                className="fit:has-data-[page=fit]:flex fit:has-data-[page=fit]:min-h-0 flex-1 flex-col outline-none"
-              >
-                <PageGuard session={state.session}>{children}</PageGuard>
-              </div>
-            </CrumbProvider>
-          </BlockingProvider>
-        </SidebarInset>
-      </SidebarProvider>
-    </UnsavedProvider>
+                <ReleaseToast />
+                <WrongCodes count={state.session.wrongCodesBefore} onClosed={() => pageRef.current?.focus()} />
+                <div
+                  ref={pageRef}
+                  tabIndex={-1}
+                  className="fit:has-data-[page=fit]:flex fit:has-data-[page=fit]:min-h-0 flex-1 flex-col outline-none"
+                >
+                  <PageGuard session={state.session}>{children}</PageGuard>
+                </div>
+              </CrumbProvider>
+            </BlockingProvider>
+          </SidebarInset>
+        </SidebarProvider>
+      </UnsavedProvider>
+    </Gate>
   )
 }

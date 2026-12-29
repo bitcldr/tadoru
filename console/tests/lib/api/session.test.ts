@@ -824,3 +824,32 @@ test("a login with no count of wrong codes, or with 0 or a text, has none", asyn
     assert.equal("wrongCodesBefore" in (session.get() ?? {}), false)
   }
 })
+
+test("a session that must turn a second factor on says so after a login, a reload and a new read", async () => {
+  const shut = { ...BOB, csrf: "t", rights: NO_RIGHTS, must_enroll: true }
+  await logIn({ user: "bob", password: "p" }, stubFetch(() => json(shut)).send)
+  assert.equal(session.get()?.mustEnroll, true)
+  session.clear()
+  await readSession(cache, stubFetch(() => json(shut)).send)
+  assert.equal(session.get()?.mustEnroll, true)
+  // Only the word true shuts the console. An older server sends nothing.
+  for (const word of [false, undefined, "true", 1]) {
+    const generation = bobWith(CACHE)
+    await readRightsAgain(generation, null, stubFetch(() => json({ ...shut, must_enroll: word })).send)
+    assert.equal(session.get()?.mustEnroll, undefined, String(word))
+  }
+})
+
+// Break: keep the refusal in the list of the explained ones.
+test("a refusal for a missing second factor reads the session each time, with no memory", async () => {
+  const generation = bobWith(CACHE)
+  let shut = false
+  const { calls, send } = stubFetch(() => json({ ...BOB, csrf: "t", rights: CACHE, must_enroll: shut }))
+  await readRightsAgain(generation, null, send)
+  assert.equal(session.get()?.mustEnroll, undefined)
+  shut = true
+  await readRightsAgain(generation, null, send)
+  assert.equal(calls.length, 2)
+  assert.equal(session.get()?.mustEnroll, true)
+  assert.equal(session.generation(), generation)
+})

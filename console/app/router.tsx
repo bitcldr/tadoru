@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { createRoute, createRouter, lazyRouteComponent, Outlet, redirect } from "@tanstack/react-router"
 
+import { EnrollGate } from "@/features/accounts/must-enroll"
 import { Accounts } from "@/features/accounts/page"
 import { YourAccount } from "@/features/accounts/your-account"
 import { Blocklists } from "@/features/blocklists/page"
@@ -55,7 +56,7 @@ const dashboard = createRoute({
   getParentRoute: () => rootRoute,
   id: "dashboard",
   component: () => (
-    <DashboardFrame>
+    <DashboardFrame gate={EnrollGate}>
       <Outlet />
     </DashboardFrame>
   ),
