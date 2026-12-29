@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::{Request, StatusCode, header};
+use h3::error::{Code, StreamError};
 use hyper::body::{Buf as _, Bytes};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -225,17 +226,43 @@ impl Answer {
     }
 }
 
+/// Take a send of a request body that ended. The server can answer before the body ends, and then
+/// it stops the read with `H3_NO_ERROR`. That ends the send too, and the answer is still to read.
+fn sent_or_unread(sent: Result<(), StreamError>) {
+    match sent {
+        Ok(())
+        | Err(StreamError::RemoteTerminate {
+            code: Code::H3_NO_ERROR,
+            ..
+        }) => {}
+        Err(other) => panic!("the body was not sent: {other}"),
+    }
+}
+
+/// The server answers a request whose body it does not need, and it stops the read of the body.
+/// [`ask`] reads that answer. The body is far larger than what the server takes unread, so the
+/// stop reaches the client while it still sends. Break: unwrap the send of the body.
+#[tokio::test]
+async fn an_answer_before_the_body_ended_is_read() {
+    let (address, root) = door(Probe::default().router(), Waits::SERVED);
+    let (mut asking, _connection) = client(address, root).await;
+    let request = to("POST", "/no-such-route").body(()).unwrap();
+    let answer = ask(&mut asking, request, &vec![0; 8 << 20]).await;
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+}
+
 /// Send `request` with `body`, end it, and read the answer whole, within [`AT_MOST`].
 pub(crate) async fn ask(asking: &mut Asking, request: Request<()>, body: &[u8]) -> Answer {
     tokio::time::timeout(AT_MOST, async {
         let mut stream = asking.send_request(request).await.unwrap();
-        if !body.is_empty() {
-            stream
-                .send_data(Bytes::copy_from_slice(body))
-                .await
-                .unwrap();
+        let sent = async {
+            if !body.is_empty() {
+                stream.send_data(Bytes::copy_from_slice(body)).await?;
+            }
+            stream.finish().await
         }
-        stream.finish().await.unwrap();
+        .await;
+        sent_or_unread(sent);
         read_answer(&mut stream).await
     })
     .await
