@@ -1687,20 +1687,21 @@ pub(super) fn redeem_as(token: &tadoru_core::Secret, user: &str) -> Request<Body
 /// both passwords of a change. Break: a derived `Debug`.
 #[test]
 fn the_debug_of_a_body_shows_no_secret() {
+    let secret = |text: &str| tadoru_core::Secret::new(String::from(text));
     let setup = Setup {
-        token: String::from("hunter2-token"),
+        token: secret("hunter2-token"),
         user: String::from("hunter2-user"),
-        password: String::from("hunter2-password"),
+        password: secret("hunter2-password"),
     };
     let login = Login {
         user: String::from("hunter2-user"),
-        password: String::from("hunter2-password"),
-        code: Some(String::from("123456")),
+        password: secret("hunter2-password"),
+        code: Some(secret("123456")),
     };
     let change = NewPassword {
-        password: String::from("hunter2-new"),
-        code: Some(String::from("123456")),
-        current: Some(String::from("hunter2-current")),
+        password: secret("hunter2-new"),
+        code: Some(secret("123456")),
+        current: Some(crate::secret_decode::SecretText(secret("hunter2-current"))),
         proof: None,
     };
     for shown in [

@@ -46,8 +46,11 @@ impl<S: Send + Sync> FromRequestParts<S> for Whence {
 /// The code in the field `code` of a body, or of the proof in it. A text that is no code is refused here, before
 /// anything is read, so the refusal says nothing of an account and counts nowhere. It names `setting`, the field of
 /// the body that has the code.
-pub(super) fn read(text: Option<String>, setting: &str) -> Result<Option<LoginCode>, Problem> {
-    let Some(text) = text.map(tadoru_core::Secret::new) else {
+pub(super) fn read(
+    text: Option<tadoru_core::Secret>,
+    setting: &str,
+) -> Result<Option<LoginCode>, Problem> {
+    let Some(text) = text else {
         return Ok(None);
     };
     LoginCode::parse(text.expose())

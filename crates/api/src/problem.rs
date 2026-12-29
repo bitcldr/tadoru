@@ -829,7 +829,8 @@ pub fn secret_json_of<T: serde::de::DeserializeOwned>(
         ));
     }
     serde_json::from_slice(body).map_err(|error| {
-        let status = if error.is_syntax() || error.is_eof() {
+        let malformed = crate::secret_decode::is_malformed(&error);
+        let status = if error.is_syntax() || error.is_eof() || malformed {
             StatusCode::BAD_REQUEST
         } else {
             StatusCode::UNPROCESSABLE_ENTITY

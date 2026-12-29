@@ -888,7 +888,7 @@ async fn a_seed_that_does_not_open_leaves_the_recovery_code() {
     assert!(begin().is_err(), "the three codes count");
     free.into_iter().for_each(Place::given_back);
     let (kept, _logging) = crate::testing::capture();
-    let typed = crate::routes::code::read(Some(code(0)), "code")
+    let typed = crate::routes::code::read(Some(tadoru_core::Secret::new(code(0))), "code")
         .ok()
         .unwrap();
     let judge = crate::routes::code::Judge::new(&of.state, typed);

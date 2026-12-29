@@ -27,14 +27,15 @@ use crate::problem::Problem;
 #[serde(deny_unknown_fields)]
 pub struct Proof {
     /// The current password of the account that you are logged in with, not the one of the account that you change.
-    #[schema(example = "a long enough passphrase")]
-    password: String,
+    #[serde(deserialize_with = "crate::secret_decode::secret")]
+    #[schema(value_type = String, example = "a long enough passphrase")]
+    password: tadoru_core::Secret,
     /// The code of the second factor, where your account has one: the six digits that the app on your phone shows,
     /// or a recovery code. Each code works once, and a change that is refused does not use it up. An account with no
     /// second factor ignores it.
-    #[serde(default)]
-    #[schema(nullable = false, example = "123 456")]
-    code: Option<String>,
+    #[serde(default, deserialize_with = "crate::secret_decode::optional_secret")]
+    #[schema(value_type = Option<String>, nullable = false, example = "123 456")]
+    code: Option<tadoru_core::Secret>,
 }
 
 impl std::fmt::Debug for Proof {
@@ -53,7 +54,7 @@ pub(super) struct Read {
 /// Read `proof` for a route that takes the codes of `takes`. A text that is no code, or one that the route does not
 /// take, is refused here, so the refusal says nothing of an account and counts nowhere.
 pub(super) fn read(proof: Proof, takes: Takes) -> Result<Read, Problem> {
-    let password = tadoru_core::Secret::new(proof.password);
+    let password = proof.password;
     let code = code::read(proof.code, PROOF_FIELD)?;
     takes.accepts(code.as_ref(), PROOF_FIELD)?;
     Ok(Read {

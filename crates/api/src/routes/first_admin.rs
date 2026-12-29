@@ -23,13 +23,17 @@ use crate::{ApiState, auth};
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct Setup {
     /// The token from the file in the state root.
-    pub token: String,
+    #[serde(deserialize_with = "crate::secret_decode::secret")]
+    #[schema(value_type = String)]
+    pub token: tadoru_core::Secret,
     /// The name the first administrator will have: lower case letters, digits, and
     /// `-` `_` `.`, at most 64 characters.
     pub user: String,
     /// Their password, at least 12 characters. There are no rules about which
     /// characters: length is what makes a password hard to guess.
-    pub password: String,
+    #[serde(deserialize_with = "crate::secret_decode::secret")]
+    #[schema(value_type = String)]
+    pub password: tadoru_core::Secret,
 }
 
 impl std::fmt::Debug for Setup {
@@ -120,7 +124,7 @@ pub(super) async fn setup(
     crate::problem::SecretBody(asked): crate::problem::SecretBody<Setup>,
 ) -> axum::response::Response {
     let now = UnixSeconds::new(now_seconds());
-    let presented = tadoru_core::Secret::new(asked.token);
+    let presented = asked.token;
     let Some(token) = tadoru_core::Presented::parse(presented.expose()) else {
         return Problem::bad_request("that is not a setup token").into_response();
     };
@@ -140,7 +144,7 @@ pub(super) async fn setup(
     if tadoru_core::check_name(&name).is_err() {
         return name_refused().into_response();
     }
-    if asked.password.chars().count() < PASSWORD_LENGTH {
+    if asked.password.expose().chars().count() < PASSWORD_LENGTH {
         return Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "weak-password",
@@ -206,7 +210,7 @@ pub(super) async fn setup(
     // password. Found by review.
     let auth = std::sync::Arc::clone(&state.auth);
     let root = state.config.roots().state.path.clone();
-    let secret = tadoru_core::Secret::new(asked.password);
+    let secret = asked.password;
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
     };

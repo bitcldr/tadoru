@@ -62,8 +62,9 @@ pub struct FirstCode {
     #[schema(example = "5f0c6a1e9b7d42388c1f0a2b3c4d5e6f")]
     pub enrollment: String,
     /// The six digits that the app on your phone shows for this seed.
-    #[schema(example = "123 456")]
-    pub code: String,
+    #[serde(deserialize_with = "crate::secret_decode::secret")]
+    #[schema(value_type = String, example = "123 456")]
+    pub code: tadoru_core::Secret,
 }
 
 impl std::fmt::Debug for FirstCode {
@@ -285,7 +286,7 @@ pub(super) async fn confirm_factor(
         auth::changing_session(&state, &headers, whence.client, now_seconds).await?;
     own(&state, &caller, &account)?;
     let FirstCode { enrollment, code } = crate::problem::secret_json_of(&headers, &body)?;
-    let code = first_code(&Secret::new(code))?;
+    let code = first_code(&code)?;
 
     // The place of the code is settled where the request ended too.
     let work = async move {

@@ -163,3 +163,65 @@ async fn a_setup_name_that_is_refused_is_not_repeated_in_the_answer() {
         }
     }
 }
+
+/// Whether the member on the second line of `body` is read from the text of the body itself. A read from a stream
+/// has no such text to lend, so it fails there, at that member. A `String` member reads from a stream.
+fn borrows_line_two<T: serde::de::DeserializeOwned>(body: &str) {
+    assert!(
+        serde_json::from_slice::<T>(body.as_bytes()).is_ok(),
+        "{body}"
+    );
+    let line = serde_json::from_reader::<_, T>(body.as_bytes())
+        .err()
+        .map(|error| error.line());
+    assert_eq!(line, Some(2), "{body}");
+}
+
+/// Each member of a body that holds a password, a code or the setup token is decoded from its own text, so no
+/// buffer of `serde_json` holds a copy of it. Break: make one of these members a `String` again.
+#[test]
+fn no_secret_member_passes_a_buffer_of_serde() {
+    use super::accounts::{NewAccount, NewPassword};
+    use super::enrollment::FirstCode;
+    use super::first_admin::Setup;
+    use super::proof::Proof;
+    use super::session::Login;
+
+    borrows_line_two::<Setup>("{\n\"token\": \"t\",\n\"user\": \"u\", \"password\": \"p\"}");
+    borrows_line_two::<Setup>("{\n\"password\": \"p\",\n\"user\": \"u\", \"token\": \"t\"}");
+    borrows_line_two::<Login>("{\n\"password\": \"p\",\n\"user\": \"u\"}");
+    borrows_line_two::<Login>("{\n\"code\": \"c\",\n\"user\": \"u\", \"password\": \"p\"}");
+    borrows_line_two::<Proof>("{\n\"password\": \"p\"}");
+    borrows_line_two::<Proof>("{\n\"code\": \"c\",\n\"password\": \"p\"}");
+    borrows_line_two::<NewAccount>("{\n\"password\": \"p\",\n\"name\": \"n\", \"role\": \"r\"}");
+    borrows_line_two::<NewPassword>("{\n\"password\": \"p\"}");
+    borrows_line_two::<NewPassword>("{\n\"current\": \"c\",\n\"password\": \"p\"}");
+    borrows_line_two::<NewPassword>("{\n\"code\": \"c\",\n\"password\": \"p\"}");
+    borrows_line_two::<FirstCode>("{\n\"code\": \"c\",\n\"enrollment\": \"e\"}");
+}
+
+/// A change of a password written as a list is refused where it stops before `current`, as an object may leave that
+/// member out and a list may not: a list that read would count a failed login where it was a body that does not read.
+/// Break: give `current` a `default`.
+#[test]
+fn a_list_without_the_place_of_current_is_no_change_of_a_password() {
+    use super::accounts::NewPassword;
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("content-type", "application/json".parse().unwrap());
+    let read = |body: &str| {
+        crate::problem::secret_json_of::<NewPassword>(&headers, body.as_bytes())
+            .map(|asked| asked.current.is_some())
+            .map_err(|problem| problem.status)
+    };
+    assert_eq!(read(r#"["a long enough passphrase"]"#), Err(422));
+    assert_eq!(read(r#"["a long enough passphrase", null]"#), Ok(false));
+    assert_eq!(
+        read(r#"{"password": "a long enough passphrase"}"#),
+        Ok(false)
+    );
+    assert_eq!(
+        read(r#"{"password": "a long enough passphrase", "current": "p"}"#),
+        Ok(true)
+    );
+}

@@ -54,7 +54,8 @@ state.workspace = true
 # The query log: its rows, its pages and the health of its store, which the routes of the log read.
 query-log.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
+# `raw_value`: a password of a body is decoded from its own text (`secret_decode`).
+serde_json = { workspace = true, features = ["raw_value"] }
 # The `setting` of a value of the body of a new zone or of a convert that does not read.
 serde_path_to_error.workspace = true
 utoipa.workspace = true

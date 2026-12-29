@@ -24,13 +24,15 @@ pub struct Login {
     /// The name the account logs in with.
     pub user: String,
     /// The password. A wrong one costs the same time as a name that does not exist.
-    pub password: String,
+    #[serde(deserialize_with = "crate::secret_decode::secret")]
+    #[schema(value_type = String)]
+    pub password: tadoru_core::Secret,
     /// The code of the second factor, where the account has one: the six digits that the app on your phone shows, or
     /// a recovery code. Spaces and `-` in it count for nothing. Each code works once. An account with no second
     /// factor ignores it.
-    #[serde(default)]
-    #[schema(nullable = false, example = "123 456")]
-    pub code: Option<String>,
+    #[serde(default, deserialize_with = "crate::secret_decode::optional_secret")]
+    #[schema(value_type = Option<String>, nullable = false, example = "123 456")]
+    pub code: Option<tadoru_core::Secret>,
 }
 
 impl std::fmt::Debug for Login {
@@ -146,7 +148,7 @@ pub(super) async fn log_in(
     {
         return problem.into_response();
     }
-    let password = tadoru_core::Secret::new(asked.password);
+    let password = asked.password;
     // A permit before the hash, because argon2id asks for 19 MiB each time and a
     // caller can start as many logins as they like. Found by review.
     let Some(permit) = waiting_to_hash(&state).await else {

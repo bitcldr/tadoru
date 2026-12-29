@@ -136,7 +136,7 @@ pub(super) async fn create_account(
     }
 
     if let Some(password) = &asked.password
-        && password.chars().count() < PASSWORD_LENGTH
+        && password.expose().chars().count() < PASSWORD_LENGTH
     {
         return weak_password().into_response();
     }
@@ -151,7 +151,7 @@ pub(super) async fn create_account(
             .refused(&state, &caller, state::Unproved::Needed)
             .into_response();
     }
-    let password = asked.password.map(tadoru_core::Secret::new);
+    let password = asked.password;
     let permit = match &password {
         None => None,
         Some(_) => match waiting_to_hash(&state).await {
@@ -799,9 +799,9 @@ pub struct NewAccount {
     pub display: Option<String>,
     /// The first password of the new account, at least 12 characters. Without one nobody can log in to the
     /// account until an administrator sets a password.
-    #[serde(default)]
-    #[schema(nullable = false)]
-    pub password: Option<String>,
+    #[serde(default, deserialize_with = "crate::secret_decode::optional_secret")]
+    #[schema(value_type = Option<String>, nullable = false)]
+    pub password: Option<tadoru_core::Secret>,
     /// Needed for the role `admin`, and for a first password. A proof that comes is checked in any case.
     #[serde(default)]
     #[schema(nullable = false)]
@@ -840,16 +840,20 @@ pub struct ChangeAccount {
 #[derive(serde::Deserialize, utoipa::ToSchema)]
 pub struct NewPassword {
     /// The new password, at least 12 characters.
-    pub password: String,
+    #[serde(deserialize_with = "crate::secret_decode::secret")]
+    #[schema(value_type = String)]
+    pub password: tadoru_core::Secret,
     /// The password being replaced. Required for your own password, and ignored for
     /// an administrator setting somebody else's.
-    pub current: Option<String>,
+    // No `default`: a body written as a list names each place, so a list that stops before this one is refused.
+    #[schema(value_type = Option<String>)]
+    pub current: Option<crate::secret_decode::SecretText>,
     /// The code of the second factor, beside `current`, where your account has one: the six digits that the app on
     /// your phone shows, or a recovery code. An account with no second factor ignores it.
     /// For the password of another account, the code is in `proof`.
-    #[serde(default)]
-    #[schema(nullable = false, example = "123 456")]
-    pub code: Option<String>,
+    #[serde(default, deserialize_with = "crate::secret_decode::optional_secret")]
+    #[schema(value_type = Option<String>, nullable = false, example = "123 456")]
+    pub code: Option<tadoru_core::Secret>,
     /// Needed for the password of another account. Refused with your own, because `current` is the proof there.
     #[serde(default)]
     #[schema(nullable = false)]
@@ -963,7 +967,7 @@ pub(super) async fn set_password(
     if own && asked.proof.is_some() {
         return proof::not_beside_current().into_response();
     }
-    if asked.password.chars().count() < PASSWORD_LENGTH {
+    if asked.password.expose().chars().count() < PASSWORD_LENGTH {
         return weak_password().into_response();
     }
 
@@ -1006,8 +1010,10 @@ pub(super) async fn set_password(
 
     let auth = std::sync::Arc::clone(&state.auth);
     let judge = Judge::new(&state, code);
-    let secret = tadoru_core::Secret::new(asked.password);
-    let current = asked.current.map(tadoru_core::Secret::new);
+    let secret = asked.password;
+    let current = asked
+        .current
+        .map(|crate::secret_decode::SecretText(current)| current);
     let target = account.clone();
     let (by, asker) = (actor(&caller), caller.asker());
     let credential = caller.credential();

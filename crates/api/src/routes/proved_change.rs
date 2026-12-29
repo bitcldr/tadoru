@@ -450,7 +450,8 @@ mod tests {
         let shown = || -> crate::routes::Proof {
             let code = code.text();
             let shown = serde_json::json!({"password": "a", "code": code.expose().to_string()});
-            serde_json::from_value(shown).unwrap()
+            // From a text, because a member of a proof reads from the text of its body alone.
+            serde_json::from_str(&shown.to_string()).unwrap()
         };
         for word in [Word::Role, Word::Proof] {
             assert!(proof::read(shown(), takes_for(word)).is_ok());

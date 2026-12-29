@@ -574,6 +574,11 @@ async fn a_switch_says_what_it_did() {
     assert!(on.get("sessions_ended").is_none(), "{on}");
 }
 
+/// The body from a text, because a member with a password reads from the text of its body alone.
+fn from_text<T: serde::de::DeserializeOwned>(body: &serde_json::Value) -> serde_json::Result<T> {
+    serde_json::from_str(&body.to_string())
+}
+
 /// No body with a password shows it in its `Debug`. Break: derive one of the three.
 #[test]
 fn the_debug_of_these_bodies_shows_no_password() {
@@ -582,27 +587,25 @@ fn the_debug_of_these_bodies_shows_no_password() {
     let bodies = [
         format!(
             "{:?}",
-            serde_json::from_value::<crate::routes::NewAccount>(
-                json!({"name": "a", "role": "admin", "password": secret, "proof": proof})
+            from_text::<crate::routes::NewAccount>(
+                &json!({"name": "a", "role": "admin", "password": secret, "proof": proof})
             )
             .unwrap()
         ),
         format!(
             "{:?}",
-            serde_json::from_value::<crate::routes::NewPassword>(
-                json!({"password": secret, "current": secret, "proof": proof})
+            from_text::<crate::routes::NewPassword>(
+                &json!({"password": secret, "current": secret, "proof": proof})
             )
             .unwrap()
         ),
         format!(
             "{:?}",
-            serde_json::from_value::<crate::routes::ChangeAccount>(json!({"proof": proof}))
-                .unwrap()
+            from_text::<crate::routes::ChangeAccount>(&json!({"proof": proof})).unwrap()
         ),
         format!(
             "{:?}",
-            serde_json::from_value::<crate::routes::NewGroupMember>(json!({"proof": proof}))
-                .unwrap()
+            from_text::<crate::routes::NewGroupMember>(&json!({"proof": proof})).unwrap()
         ),
     ];
     for shown in bodies {
