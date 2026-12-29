@@ -10,13 +10,13 @@ import {
   choiceOffer,
   type ChoiceSent,
   choiceState,
-  choiceStep,
   choiceWords,
   isChoiceClear,
   type KeyChoice,
   type KeyGoal,
   nextChoice,
 } from "../../../../features/zones/signing/key-choice.ts"
+import { saidStep } from "../../../../features/zones/signing/key-request.ts"
 import { NETWORK_PROBLEM_TYPE, type Problem } from "../../../../lib/api/problem.ts"
 import type { RolloverSaidRow, ZoneSigning } from "../../../../lib/api/zone-signing.ts"
 import type { SentOutcome } from "../../../../lib/drafts/save.ts"
@@ -239,7 +239,7 @@ const UNSURE = { ...SENT, unsure: true }
 const answered = (answer: unknown) =>
   ({ kind: "saved", answer, replay: false }) as unknown as SentOutcome<RolloverSaidRow>
 const shown = (outcome: SentOutcome<RolloverSaidRow>, sent = SENT) => {
-  const step = choiceStep(outcome, sent)
+  const step = saidStep(outcome, sent)
   if (step?.kind !== "stays") return step?.kind ?? null
   const { notice, last } = step
   const words = notice.kind === "problem" ? (notice.first === null ? "" : text(notice.first)) : text(notice.phrase)
@@ -291,16 +291,16 @@ test("a store that failed after a try with no answer does not say that nothing c
 })
 
 test("a good answer gives the words of the server, and one with no words is not known to be good", () => {
-  assert.deepEqual(choiceStep(answered({ said: "Kept." }), SENT), { kind: "done", said: "Kept.", late: false })
+  assert.deepEqual(saidStep(answered({ said: "Kept." }), SENT), { kind: "done", said: "Kept.", late: false })
   for (const answer of [{}, { said: "" }, { said: 7 }, null]) assert.deepEqual(shown(answered(answer)), UNKNOWN)
-  assert.equal(choiceStep({ kind: "aborted" } as SentOutcome<RolloverSaidRow>, SENT), null)
+  assert.equal(saidStep({ kind: "aborted" } as SentOutcome<RolloverSaidRow>, SENT), null)
 })
 
 test("the answer of a request that went out twice is about the request, and not about now", () => {
   const good = answered({ said: "Kept." })
   const late = { kind: "done", said: "Kept.", late: true }
-  assert.deepEqual(choiceStep(good, UNSURE), late)
-  assert.deepEqual(choiceStep({ ...good, afterNoAnswer: true } as SentOutcome<RolloverSaidRow>, SENT), late)
+  assert.deepEqual(saidStep(good, UNSURE), late)
+  assert.deepEqual(saidStep({ ...good, afterNoAnswer: true } as SentOutcome<RolloverSaidRow>, SENT), late)
 })
 
 test("the question about the waits names the key that stays and the key that goes", () => {

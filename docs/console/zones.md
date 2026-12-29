@@ -1777,14 +1777,38 @@ judge each DS record at the parent zone, the page gives no record to delete. It 
 The page shows your change after the next look of the server, within an hour. If the server cannot reach the parent
 zone, for example because of a firewall, an administrator has to state the change. For a private name, and where a
 forwarder or a stub zone covers the parent zone, the server cannot see the change. The time of the DS record that
-goes counts only after an administrator states the change, with the
-[route for that](../server/api.md#post-apizonesidsigningrolloverconfirm). For a name of local use, the steps speak of
+goes counts only after an administrator states the change. [State what the server cannot
+see](#state-what-the-server-cannot-see) says how. For a name of local use, the steps speak of
 the trust anchors of your resolvers in place of the parent zone.
 
 If the page says that it does not know an edit, do nothing more at the parent zone. Use a console of the version of
 the server first.
 
 The key that signs the records alone changes with no work at the parent zone, so its steps name none.
+
+### State what the server cannot see
+
+A step waits for each server to confirm it. If a server does not answer here, you can look at it yourself and state
+what you saw. The console offers this only where the server takes such a statement now:
+
+- "State that it is current" stands in the row of a silent server in "Who does not confirm this step".
+- "State what the parent zone has" stands under the changes at the parent zone. For a name of local use, it is "State
+  which trust anchors your resolvers have".
+
+The form shows the words of the server. They say what to look at first, and what you say with this statement. Do each
+of these looks before you go on. After a wrong statement, a wait can end too early, and then each resolver that checks
+signatures refuses the zone. To send the statement, type the name of the zone and click "State this".
+
+An administrator can state each of the two. For the key that signs the records alone, each account that can change the
+zone can state that a server is current.
+
+After that, the page says when somebody stated it. The next look of the server says what is still missing. A statement
+holds for the present step alone. If a server gives an answer that is against it, the answer counts.
+
+If the form says "The step moved on. Read it again.", click "Show the step of now", read the new words, and type the
+name again. If it says "It is not known yet if this was done.", click the same button again. This sends the same
+request, and the server never does it twice. If you close the form instead, the tab says that the end is not known.
+Open the form again to send the same request.
 
 ### Choose which key stays
 

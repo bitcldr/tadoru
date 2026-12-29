@@ -43,11 +43,13 @@ import {
   type SigningAsked,
   signingRetryMs,
   startKeyChange,
+  stateFact,
   takeOverride,
   type SigningTurnedOn,
   turnSigningOn,
   type ZoneSigning,
 } from "../../lib/api/zone-signing.ts"
+import type { KeyGuard } from "../../lib/api/settings.ts"
 import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import type { ReadZone } from "./change.ts"
 import { convertReads } from "./convert/convert.ts"
@@ -245,30 +247,42 @@ export function keyChangeStart(id: string, send?: typeof fetch) {
   }
 }
 
-// One choice in a key change, as a send of "Change the key".
-export type KeyChoiceSend = {
-  body: { goal: "finish" | "cancel"; asked: RolloverChoiceAsked }
+// One choice or one statement in a key change, as a send of "Change the key".
+export type KeySaidSend<Body> = {
+  body: Body
   key: string
   signal?: AbortSignal
   settle: (outcome: SentOutcome<RolloverSaidRow>) => boolean
 }
 
-export function keyChoiceSend(id: string, send?: typeof fetch) {
-  return {
-    mutationFn: ({ body: { goal, asked }, key, signal }: KeyChoiceSend) =>
-      sendKeyed((guard) => chooseKey(id, goal, asked, guard, send), undefined, key, { signal }),
+type SaidRoute<Body> = (
+  id: string,
+  body: Body,
+  guard: KeyGuard,
+  send?: typeof fetch,
+) => Promise<Result<RolloverSaidRow>>
+
+const keySaidSend =
+  <Body>(route: SaidRoute<Body>) =>
+  (id: string, send?: typeof fetch) => ({
+    mutationFn: ({ body, key, signal }: KeySaidSend<Body>) =>
+      sendKeyed((guard) => route(id, body, guard, send), undefined, key, { signal }),
     gcTime: 0,
-    onMutate: (_send: KeyChoiceSend, { client }: MutationFunctionContext) => startChange(client),
+    onMutate: (_send: KeySaidSend<Body>, { client }: MutationFunctionContext) => startChange(client),
     onSuccess: (
       outcome: SentOutcome<RolloverSaidRow>,
-      { settle }: KeyChoiceSend,
+      { settle }: KeySaidSend<Body>,
       apply: ReturnType<typeof startChange> | undefined,
     ) => {
       if (outcome.kind === "aborted") return
       if (settle(outcome) && apply) void apply({ kind: "zone", id })
     },
-  }
-}
+  })
+
+export const keyChoiceSend = keySaidSend<{ goal: "finish" | "cancel"; asked: RolloverChoiceAsked }>(
+  (id, { goal, asked }, guard, send) => chooseKey(id, goal, asked, guard, send),
+)
+export const keyFactSend = keySaidSend(stateFact)
 
 // The preview of a decision about a held or signed name, or null for a form that closed. It waits once where the
 // server is busy. It stays out of the cache of the queries, because each `ask` in it is good for one request.

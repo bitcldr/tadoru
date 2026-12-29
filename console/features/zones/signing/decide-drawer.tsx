@@ -6,8 +6,7 @@ import { useTranslation } from "react-i18next"
 import { Failure, Loading, ProblemLines } from "@/components/feedback/states"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
+import { FieldLegend, FieldSet } from "@/components/ui/field"
 import { Label } from "@/components/ui/label"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
 import { useUnsaved } from "@/contexts/unsaved"
@@ -26,6 +25,7 @@ import {
   waysOf,
 } from "@/features/zones/signing/decide"
 import { Lines } from "@/features/zones/signing/lines"
+import { TypedName } from "@/features/zones/signing/typed-name"
 import type { SigningLine } from "@/features/zones/signing/view"
 import { UnknownLines } from "@/features/zones/unknown-lines"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
@@ -189,24 +189,7 @@ function Decide({ open, onClose, name, zone, intro = [], held, onHold }: DecideD
           />
         )}
         {shown === null || chosen === null ? null : (
-          <Field data-disabled={locked || undefined}>
-            <FieldLabel htmlFor={`${id}-name`} className="wrap-anywhere">
-              {t("zones.signing.decide.type", { name })}
-            </FieldLabel>
-            <Input
-              id={`${id}-name`}
-              value={typed}
-              onChange={(event) => setTyped(event.target.value)}
-              disabled={locked}
-              autoComplete="off"
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              className="scroll-mb-24 font-mono"
-              aria-describedby={`${id}-name-help`}
-            />
-            <FieldDescription id={`${id}-name-help`}>{t("zones.signing.decide.typeHelp")}</FieldDescription>
-          </Field>
+          <TypedName id={`${id}-name`} name={name} value={typed} locked={locked} onChange={setTyped} />
         )}
       </FormDrawerBody>
       <FormDrawerFooter edited={false} sending={sending} destructive>

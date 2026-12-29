@@ -8,12 +8,11 @@ import {
   type ChoiceSent,
   type ChoiceState,
   choiceState,
-  choiceStep,
   type HeldChoice,
   type KeyChoice,
   nextChoice,
 } from "@/features/zones/signing/key-choice"
-import type { KeyNotice } from "@/features/zones/signing/key-request"
+import { type KeyNotice, saidStep } from "@/features/zones/signing/key-request"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import type { ZoneSigning } from "@/lib/api/zone-signing"
@@ -80,7 +79,7 @@ export function useKeyChoice(props: FormProps): ChoiceForm {
       key: next.key,
       signal: signal(),
       settle: (outcome) => {
-        const step = choiceStep(outcome, next)
+        const step = saidStep(outcome, next)
         if (step === null) return false
         const isHeld = step.kind === "stays" && step.last?.unsure === true
         onHold(isHeld ? { choice, last: step.last ?? next, notice: step.notice, read } : null)

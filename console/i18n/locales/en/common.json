@@ -4788,6 +4788,21 @@
         "again": "\"Change the key\" sends the same request again, and it never makes a second key.",
         "forbidden": "Your account cannot change this key."
       },
+      "keyFacts": {
+        "openServer": "State that it is current",
+        "openServerLabel": "State that it is current: {{server}}",
+        "openParent": "State what the parent zone has",
+        "openParentPrivate": "State which trust anchors your resolvers have",
+        "title": "State that {{server}} is current",
+        "send": "State this",
+        "stated": "Stated on {{at}}. The next look shows what is still missing.",
+        "done": "The statement about {{name}} is kept",
+        "late": "The server kept this statement. The steps show what stands now.",
+        "made": "This is stated for this step. The next look shows what is still missing.",
+        "closed": "Nobody can state this now. Look at the state of the zone.",
+        "unsureClosed": "It is not known yet if the statement about {{name}} was kept. Open the form again to send the same request.",
+        "leaveText": "It is not known yet if a statement about a key change was kept. If you leave, the console can no longer send the same request again. The page of the zone then says what stands."
+      },
       "keyChoice": {
         "menu": "Actions for the change of the key",
         "open": {

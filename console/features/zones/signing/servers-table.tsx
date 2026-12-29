@@ -7,23 +7,31 @@ import { PhoneLabel } from "@/components/tables/phone-label"
 import { type Phrase, textOf } from "@/lib/phrase"
 
 // One server, what names it, and what it answered.
-type ServerLine = { id: string; server: string | null; origin: Phrase; answer: Phrase }
+export type ServerLine = { id: string; server: string | null; origin: Phrase; answer: Phrase }
 
-type ColumnId = "server" | "origin" | "answer"
+type ColumnId = "server" | "origin" | "answer" | "actions"
 
 // On a phone, the header goes, and each row holds the address, with the other values under it.
 const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
-  server: { cell: "min-w-0 max-md:flex-1" },
+  server: { cell: "min-w-0 max-md:basis-full" },
   origin: { cell: "max-md:hidden" },
   answer: { cell: "max-md:hidden" },
+  // Under the address on a phone, and gone in a row with none. Else, a long line leaves the addresses their room.
+  actions: { cell: "max-md:basis-full max-md:empty:hidden md:w-52" },
 }
 
 const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, ServerLine>()
 
 // Servers that did not confirm, in the order of the answer. A row about no single server says so in place of an
-// address.
-export function ServersTable({ rows, label }: { rows: readonly ServerLine[]; label: string }) {
+// address. `actions` is what a person can do about the server of a row, by the id of the row.
+type ServersTableProps = {
+  rows: readonly ServerLine[]
+  label: string
+  actions?: ReadonlyMap<string, React.ReactNode>
+}
+
+export function ServersTable({ rows, label, actions }: ServersTableProps) {
   const { t } = useTranslation()
   const columns = useMemo(
     () =>
@@ -61,9 +69,26 @@ export function ServersTable({ rows, label }: { rows: readonly ServerLine[]; lab
           header: t("zones.signing.ds.answer"),
           cell: ({ row }) => textOf(row.original.answer, t),
         }),
+        ...(actions === undefined || actions.size === 0
+          ? []
+          : [
+              helper.display({
+                id: "actions" satisfies ColumnId,
+                header: "",
+                cell: ({ row }) => actions.get(row.id) ?? null,
+              }),
+            ]),
       ]),
-    [t],
+    [t, actions],
   )
   const table = useTable({ features, columns, data: rows as ServerLine[], getRowId: (row) => row.id })
-  return <DataTable table={table} label={label} phone="stack" columns={COLUMN_CLASS} />
+  return (
+    <DataTable
+      table={table}
+      label={label}
+      phone="stack"
+      rowClass="max-md:flex-wrap max-md:gap-y-2"
+      columns={COLUMN_CLASS}
+    />
+  )
 }

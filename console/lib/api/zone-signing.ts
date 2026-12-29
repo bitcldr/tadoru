@@ -4,6 +4,7 @@ import { call, type Result } from "./client.ts"
 import {
   cancelRollover,
   checkSigningOverride,
+  confirmRollover,
   decideSigningOverride,
   finishRollover,
   show,
@@ -42,6 +43,7 @@ export type RolloverStartAsked = Gen.RolloverStartAsked
 export type RolloverStartedRow = Gen.RolloverStartedRow
 export type RolloverChoiceAsked = Gen.RolloverChoiceAsked
 export type RolloverSaidRow = Gen.RolloverSaidRow
+export type RolloverConfirmAsked = Gen.RolloverConfirmAsked
 
 // The state of the signing of a zone, its public keys and its DS records.
 export function readZoneSigning(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneSigning>> {
@@ -86,6 +88,20 @@ export function chooseKey(
 ): Promise<Result<RolloverSaidRow>> {
   const choose = goal === "finish" ? finishRollover : cancelRollover
   return call(choose({ path: { id }, body, headers: { "idempotency-key": idempotencyKey }, signal, fetch: send }))
+}
+
+// States what the last look could not see: that a silent server has the zone, or what the parent zone has. The body
+// has the fact as the read gives it, the mark `seen` of that read, and the name that the person typed. A 200 says that
+// the statement is kept, and not that it counts.
+export function stateFact(
+  id: string,
+  body: RolloverConfirmAsked,
+  { idempotencyKey, signal }: KeyGuard,
+  send?: typeof fetch,
+): Promise<Result<RolloverSaidRow>> {
+  return call(
+    confirmRollover({ path: { id }, body, headers: { "idempotency-key": idempotencyKey }, signal, fetch: send }),
+  )
 }
 
 // What stands at a held or signed name, and each way that an administrator can take. It changes nothing. Each

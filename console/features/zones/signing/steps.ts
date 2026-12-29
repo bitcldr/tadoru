@@ -34,7 +34,8 @@ export type KeyWait = { id: string; lines: Phrase[] }
 // Who does not confirm the step. `causes` are about no single server and stand over the list. `notes` count
 // what the list leaves out.
 export type MissingView = { causes: Phrase[]; servers: MissingServer[]; notes: Phrase[] }
-export type MissingServer = { id: string; server: string | null; origin: Phrase; answer: Phrase }
+// `ofZone` is false for a server of the parent zone, which can have the address of one of the zone.
+export type MissingServer = { id: string; server: string | null; ofZone: boolean; origin: Phrase; answer: Phrase }
 
 // What a person does at the parent zone, one item after the other. Only a record to add can be copied. `isWhole` is
 // false where the list ends at an edit that the console does not know.
@@ -311,6 +312,7 @@ function missingOf({ missing = [], more = 0, hidden = 0 }: Rollover, said: Said)
       .map((row, index) => ({
         id: `${index} ${row.server ?? row.reason}`,
         server: row.server ?? null,
+        ofZone: row.of === "zone",
         origin: originOf(row),
         answer: reasonOf(row),
       })),

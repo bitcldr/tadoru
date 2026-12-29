@@ -1,4 +1,4 @@
-import { useId } from "react"
+import { useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 
 import { PanelSection } from "@/components/feedback/states"
@@ -24,11 +24,14 @@ type KeyChangeProps = {
   // The menu beside the title, and what a person can choose under the steps.
   menu?: React.ReactNode
   children?: React.ReactNode
+  // What a person can state about a server of the zone, by its address, and about the parent zone.
+  servers?: ReadonlyMap<string, React.ReactNode>
+  parent?: React.ReactNode
 }
 
 // The change of a key of the zone: which key comes and which one goes, the steps with the present one marked,
 // what that step waits for, and what a person changes at the parent zone.
-export function KeyChange({ change, busy, onRead, menu, children }: KeyChangeProps) {
+export function KeyChange({ change, busy, onRead, menu, children, servers, parent }: KeyChangeProps) {
   const { t } = useTranslation()
   const { head, chosen, steps, lines, waits, missing, edits } = change
   return (
@@ -44,6 +47,7 @@ export function KeyChange({ change, busy, onRead, menu, children }: KeyChangePro
         </div>
       )}
       {edits === null ? null : <Edits edits={edits} busy={busy} onRead={onRead} />}
+      {parent}
       {waits.length === 0 ? null : (
         <ul aria-label={t("zones.signing.steps.waitsTitle")} className="flex max-w-prose flex-col gap-2">
           {waits.map((wait) => (
@@ -55,7 +59,7 @@ export function KeyChange({ change, busy, onRead, menu, children }: KeyChangePro
           ))}
         </ul>
       )}
-      {missing === null ? null : <Missing missing={missing} />}
+      {missing === null ? null : <Missing missing={missing} stated={servers} />}
       {children}
     </PanelSection>
   )
@@ -83,8 +87,20 @@ function Steps({ steps }: { steps: readonly KeyStep[] }) {
   )
 }
 
-function Missing({ missing: { causes, servers, notes } }: { missing: MissingView }) {
+type MissingProps = { missing: MissingView; stated?: ReadonlyMap<string, React.ReactNode> }
+
+function Missing({ missing: { causes, servers, notes }, stated }: MissingProps) {
   const { t } = useTranslation()
+  const actions = useMemo(
+    () =>
+      new Map(
+        servers.flatMap(({ id, server, ofZone }) => {
+          const action = server === null || !ofZone ? undefined : stated?.get(server)
+          return action === undefined ? [] : [[id, action] as const]
+        }),
+      ),
+    [servers, stated],
+  )
   return (
     <div className="flex flex-col gap-2">
       <h3 className="font-semibold">{t("zones.signing.steps.missingTitle")}</h3>
@@ -93,7 +109,9 @@ function Missing({ missing: { causes, servers, notes } }: { missing: MissingView
           {textOf(cause, t)}
         </p>
       ))}
-      {servers.length === 0 ? null : <ServersTable rows={servers} label={t("zones.signing.steps.missingTitle")} />}
+      {servers.length === 0 ? null : (
+        <ServersTable rows={servers} label={t("zones.signing.steps.missingTitle")} actions={actions} />
+      )}
       {notes.map((note) => (
         <p key={note.key} className="text-muted-foreground max-w-prose">
           {textOf(note, t)}

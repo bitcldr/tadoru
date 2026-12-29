@@ -3,7 +3,6 @@ import { type FormEvent, useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
-import { StaleProblem } from "@/components/feedback/states"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -16,8 +15,8 @@ import {
   type KeyChoice,
   type KeyGoal,
 } from "@/features/zones/signing/key-choice"
-import { KeyNoticeLines } from "@/features/zones/signing/key-notice"
-import { type ChoiceForm, type ChoiceProps, useKeyChoice } from "@/features/zones/signing/use-key-choice"
+import { KeyNoticeLines, KeyStands } from "@/features/zones/signing/key-notice"
+import { type ChoiceProps, useKeyChoice } from "@/features/zones/signing/use-key-choice"
 import { useShown } from "@/hooks/use-kept"
 import type { ZoneSigning } from "@/lib/api/zone-signing"
 import { textOf } from "@/lib/phrase"
@@ -154,7 +153,7 @@ function GoalForm(props: GoalFormProps) {
             </p>
           ))}
         </div>
-        <Stands form={form} {...props} />
+        <KeyStands {...props} {...form} line={state === "open" ? null : t(`zones.signing.keyChoice.${state}`)} />
       </FormDrawerBody>
       <FormDrawerFooter edited={false} sending={sending}>
         <FormDrawerCancel key="cancel" />
@@ -171,7 +170,7 @@ function AgainAsk({ onCancel, ...props }: ChoiceProps & { open: boolean; onClose
   const { t } = useTranslation()
   const id = useId()
   const form = useKeyChoice({ ...props, choice: "again" })
-  const { read, notice, sending, isOff, submit } = form
+  const { read, state, notice, sending, isOff, submit } = form
   return (
     <Ask
       open={open}
@@ -190,51 +189,7 @@ function AgainAsk({ onCancel, ...props }: ChoiceProps & { open: boolean; onClose
       ready={!isOff}
     >
       <KeyNoticeLines id={`${id}-notice`} notice={notice} again={t("zones.signing.keyChoice.againText")} />
-      <Stands form={form} {...props} />
+      <KeyStands {...props} {...form} line={state === "open" ? null : t(`zones.signing.keyChoice.${state}`)} />
     </Ask>
-  )
-}
-
-// Why the last button is off, with the way on.
-function Stands({ form, problem, reading, onRead }: { form: ChoiceForm } & ChoiceProps) {
-  const { t } = useTranslation()
-  const { state, sending, follow } = form
-  return (
-    <>
-      {state === "open" ? null : (
-        <div className="flex flex-col gap-2 text-sm">
-          <p role="status" className="text-ochre">
-            {t(`zones.signing.keyChoice.${state}`)}
-          </p>
-          {state === "moved" ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="self-start"
-              disabled={reading}
-              onClick={follow}
-            >
-              {t("zones.signing.keyChoice.follow")}
-            </Button>
-          ) : null}
-        </div>
-      )}
-      {problem === null ? null : (
-        <div className="flex flex-col gap-2">
-          <StaleProblem problem={problem} />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="self-start"
-            disabled={sending || reading}
-            onClick={onRead}
-          >
-            {t("zones.readAgain")}
-          </Button>
-        </div>
-      )}
-    </>
   )
 }

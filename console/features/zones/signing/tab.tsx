@@ -15,6 +15,8 @@ import { CHOICE_WORDS, type HeldChoice, isChoiceClear, type KeyChoice } from "@/
 import { ChoiceButtons, ChoiceForms, ChoiceMenu } from "@/features/zones/signing/key-choice-form"
 import { DsRecord } from "@/features/zones/signing/ds-record"
 import { signingDs } from "@/features/zones/signing/ds"
+import { FactButton, FactDrawer, HeldFactLine } from "@/features/zones/signing/key-fact-form"
+import { FACT_WORDS, factCells, type HeldFact, isFactClear, type KeyFact } from "@/features/zones/signing/key-facts"
 import { KeyChange } from "@/features/zones/signing/key-change"
 import { KeysTable } from "@/features/zones/signing/keys-table"
 import { Lines } from "@/features/zones/signing/lines"
@@ -98,6 +100,10 @@ export function SigningTab({
   const [choice, setChoice] = useState<KeyChoice | null>(null)
   const [chosen, setChosen] = useState<HeldChoice | null>(null)
   useUnsaved(chosen === null ? 0 : 1, CHOICE_WORDS)
+  // The open form of a statement about a key change, and the last statement while nobody knows what became of it.
+  const [fact, setFact] = useState<KeyFact | null>(null)
+  const [stated, setStated] = useState<HeldFact | null>(null)
+  useUnsaved(stated === null ? 0 : 1, FACT_WORDS)
   if (read === null) {
     return problem !== null && !busy ? (
       <Failure problem={problem} onRetry={onRetry} busy={busy} />
@@ -123,7 +129,15 @@ export function SigningTab({
   // The steps of the change say what became of the start.
   if (start !== null && signing.rollover !== undefined) setStart(null)
   if (chosen !== null && isChoiceClear(chosen, signing)) setChosen(null)
-  const choices = { signing, context: { changes: writes, decides }, name, held: chosen }
+  if (stated !== null && isFactClear(stated, signing)) setStated(null)
+  const context = { changes: writes, decides }
+  const cells = stated === null ? factCells(signing, context) : []
+  const stating = cells.map((cell) => ({
+    server: cell.fact.server,
+    node: <FactButton key={cell.fact.server ?? "parent"} cell={cell} signing={signing} onState={setFact} />,
+  }))
+  const heldFact = stated === null ? null : <HeldFactLine held={stated} name={name} onState={setFact} />
+  const choices = { signing, context, name, held: chosen }
   const action =
     changes && isStoppable(signing) ? (
       <Button
@@ -197,13 +211,24 @@ export function SigningTab({
       )}
       {change === null ? (
         // With a key file that does not read, the block goes, and an unknown end still has its way back.
-        chosen === null ? null : (
-          <div className="flex flex-col gap-2 text-sm">
-            <ChoiceButtons {...choices} onChoose={setChoice} />
-          </div>
-        )
+        <>
+          {heldFact}
+          {chosen === null ? null : (
+            <div className="flex flex-col gap-2 text-sm">
+              <ChoiceButtons {...choices} onChoose={setChoice} />
+            </div>
+          )}
+        </>
       ) : (
-        <KeyChange change={change} busy={busy} onRead={onRetry} menu={<ChoiceMenu {...choices} onChoose={setChoice} />}>
+        <KeyChange
+          change={change}
+          busy={busy}
+          onRead={onRetry}
+          menu={<ChoiceMenu {...choices} onChoose={setChoice} />}
+          servers={new Map(stating.flatMap(({ server, node }) => (server === null ? [] : [[server, node]])))}
+          parent={stating.find(({ server }) => server === null)?.node}
+        >
+          {heldFact}
           <ChoiceButtons {...choices} onChoose={setChoice} />
         </KeyChange>
       )}
@@ -232,6 +257,19 @@ export function SigningTab({
         problem={problem}
         onRead={onRetry}
         onHold={setChosen}
+      />
+      <FactDrawer
+        fact={fact}
+        onClose={() => setFact(null)}
+        signing={signing}
+        context={context}
+        zone={zone}
+        name={name}
+        reading={busy}
+        problem={problem}
+        onRead={onRetry}
+        held={stated}
+        onHold={setStated}
       />
       <SignDrawer
         open={signs}

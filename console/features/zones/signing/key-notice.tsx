@@ -1,8 +1,10 @@
 import { useTranslation } from "react-i18next"
 
-import { ProblemLines } from "@/components/feedback/states"
+import { ProblemLines, StaleProblem } from "@/components/feedback/states"
+import { Button } from "@/components/ui/button"
 import type { KeyNotice } from "@/features/zones/signing/key-request"
 import { UnknownLines } from "@/features/zones/unknown-lines"
+import type { Problem } from "@/lib/api/problem"
 import { textOf } from "@/lib/phrase"
 
 // `again` says what the last button does while nobody knows what became of the send.
@@ -30,5 +32,60 @@ export function KeyNoticeLines({ id, notice, again }: KeyNoticeProps) {
         </>
       ) : null}
     </div>
+  )
+}
+
+type KeyStandsProps = {
+  // Why the last button is off, or null.
+  line: string | null
+  // Where the step moved on, a click shows the step of now.
+  state: string
+  follow: () => void
+  sending: boolean
+  problem: Problem | null
+  reading: boolean
+  onRead: () => void
+}
+
+// Why the last button of a form about a step is off, with the way on.
+export function KeyStands({ line, state, follow, sending, problem, reading, onRead }: KeyStandsProps) {
+  const { t } = useTranslation()
+  return (
+    <>
+      {line === null ? null : (
+        <div className="flex flex-col gap-2 text-sm">
+          <p role="status" className="text-ochre">
+            {line}
+          </p>
+          {state === "moved" ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="self-start"
+              disabled={reading}
+              onClick={follow}
+            >
+              {t("zones.signing.keyChoice.follow")}
+            </Button>
+          ) : null}
+        </div>
+      )}
+      {problem === null ? null : (
+        <div className="flex flex-col gap-2">
+          <StaleProblem problem={problem} />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="self-start"
+            disabled={sending || reading}
+            onClick={onRead}
+          >
+            {t("zones.readAgain")}
+          </Button>
+        </div>
+      )}
+    </>
   )
 }

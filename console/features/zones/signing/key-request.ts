@@ -1,7 +1,8 @@
 // What the forms about a key change have in common: a send that goes again as it was while nobody knows its end, and
 // what each refusal of the server means. A mark in the body names what the person saw, so a second request never
 // acts twice. No React here.
-import { isUnknown, lacksRight, type Problem } from "../../../lib/api/problem.ts"
+import { BAD_BODY_PROBLEM_TYPE, consoleProblem, isUnknown, lacksRight, type Problem } from "../../../lib/api/problem.ts"
+import type { RolloverSaidRow } from "../../../lib/api/zone-signing.ts"
 import { newKey } from "../../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { sameValue } from "../../../lib/drafts/values.ts"
@@ -90,3 +91,26 @@ export const keyUnsure = <Body>(problem: Problem, sent: KeySent<Body>): KeyStays
   notice: { kind: "unknown", problem, phrase: phrase(problem.type === UNREAD ? "unread" : "unknown") },
   last: { ...sent, unsure: true },
 })
+
+export type SaidStep<Body> =
+  // `said` is of the server. `late` says that it is the answer of an earlier try, and another person can have chosen since.
+  { kind: "done"; said: string; late: boolean } | { kind: "ended" } | ReturnType<typeof keyRefusal<Body>>
+
+const NO_ROLLOVER = "/problems/no-rollover"
+// The store failed before the server kept anything.
+const STORAGE = "/problems/storage"
+
+// What the answer to a choice or to a statement means, or null for a page that closed.
+export function saidStep<Body>(outcome: SentOutcome<RolloverSaidRow>, sent: KeySent<Body>): SaidStep<Body> | null {
+  if (outcome.kind === "aborted") return null
+  if (outcome.kind !== "saved") {
+    const { type } = outcome.problem
+    if (type === NO_ROLLOVER) return { kind: "ended" }
+    if (type === STORAGE && !isAfterUnsure(outcome, sent))
+      return line({ key: "zones.signing.keyChoice.storage", values: {} })
+    return keyRefusal(outcome, sent)
+  }
+  const said: unknown = (outcome.answer as Partial<RolloverSaidRow> | null)?.said
+  if (typeof said === "string" && said !== "") return { kind: "done", said, late: isAfterUnsure(outcome, sent) }
+  return keyUnsure(consoleProblem(BAD_BODY_PROBLEM_TYPE, "The answer does not say what was kept."), sent)
+}
