@@ -71,8 +71,12 @@ pub enum OverrideError {
     Lost,
     #[error("the key files are not open")]
     NoKeyFiles,
+    /// A read failed before the first write.
     #[error("nothing says what stands at the name now: {0}")]
     Unknown(String),
+    /// The ledger did not read, so the command can stand and nothing says it.
+    #[error("nothing says if this was carried out: {0}")]
+    OutcomeUnread(String),
     /// The id is unknown, too old, used or of another call, or something moved since.
     #[error("this is not what stands now. Ask for the preview again")]
     Changed,

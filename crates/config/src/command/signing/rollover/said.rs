@@ -370,7 +370,7 @@ impl ConfigManager {
         let at = (published.as_ref()).and_then(|published| shared(published, &ask.zone));
         let at = at.ok_or_else(|| SayRefused::NotFree(ask.zone.clone()))?;
         let row = self.control.signing_override(id);
-        let row = row.map_err(|error| OverrideError::Unknown(error.to_string()))?;
+        let row = row.map_err(|error| OverrideError::OutcomeUnread(error.to_string()))?;
         if row.is_some_and(|row| row.said != word.said_at(&ask.seen)) {
             return Err(OverrideError::OtherCommand(id.clone()).into());
         }

@@ -2883,7 +2883,7 @@ Role: `admin`, or the server's own uid or root on the socket.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The change ended with no answer, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`). |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The store of the state failed before the server kept anything (`storage`), the change ended with no answer, or reading the credential failed. Or the store failed and the server cannot say if it kept the override (`outcome-unread`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`). |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many changes wait, the override did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash

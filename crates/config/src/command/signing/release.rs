@@ -374,7 +374,7 @@ impl ConfigManager {
         &self,
         (command, actor, apex, way): Asked<'_>,
     ) -> Result<Option<String>, OverrideError> {
-        let unknown = |error: StoreError| OverrideError::Unknown(error.to_string());
+        let unknown = |error: StoreError| OverrideError::OutcomeUnread(error.to_string());
         let Some(row) = self.control.signing_override(command).map_err(unknown)? else {
             return match self.control.get(command).map_err(unknown)? {
                 Some(_) => Err(OverrideError::OtherCommand(command.clone())),

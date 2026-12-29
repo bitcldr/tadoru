@@ -26,7 +26,7 @@ use super::preview::{OverrideError, Stands};
 use super::release::{Asked, bounded};
 use super::run::SizeKey;
 use super::source_at::{Found, Records};
-use super::turn::{Permit, Turn};
+use super::turn::{Permit, Turn, hooks};
 use crate::command::applying::{AfterTry, Purpose};
 use crate::command::handles::{SigningHandle, StoppedHandle};
 use crate::command::touched::in_time;
@@ -269,7 +269,10 @@ impl ConfigManager {
                 let granted = locked.grant(&apex, of, hold, Permission::asked(kept.audit));
                 let granted = granted.on_key(key);
                 return match locked.leave_held(*leave, granted, now) {
-                    Ok(Left::Done) => locked.answer_of(ask).map(Some),
+                    Ok(Left::Done) => {
+                        hooks::hold_ended();
+                        locked.answer_of(ask).map(Some)
+                    }
                     Ok(Left::NotSettled) => Err(ask.is_open()),
                     Err(error) => Err(locked.fails(&row, error.to_string(), now)),
                 };
@@ -368,7 +371,8 @@ impl Locked<'_> {
         if matches!(error, Some(CommandError::NotSettled { .. })) {
             return Err(ask.is_open());
         }
-        let unknown = |error: StoreError| OverrideError::Unknown(error.to_string());
+        hooks::hold_ended();
+        let unknown = |error: StoreError| OverrideError::OutcomeUnread(error.to_string());
         let own = self.control.signing_override(command).map_err(unknown)?;
         if own.is_some_and(|own| own.state == AuditState::Received) {
             match (self.decision_of(command).map_err(unknown)?, error) {

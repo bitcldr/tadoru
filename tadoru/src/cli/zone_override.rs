@@ -205,9 +205,9 @@ fn read(body: &str, way: OverrideWay) -> Option<Shown> {
     })
 }
 
-/// Take the way. Where the answer is lost, or the server is still at it, the same request goes again and
-/// gets the answer of the first one. A server that has no room or no time for the later request says
-/// nothing of the first one, so that answer is no end either.
+/// Take the way. Where the answer is lost, or the server is still at it or cannot say how it ended, the
+/// same request goes again and gets the answer of the first one. A server that has no room or no time for
+/// the later request says nothing of the first one, so that answer is no end either.
 fn sent(
     server: &Running,
     apex: &Name<'_>,
@@ -250,6 +250,7 @@ fn sent(
             .unwrap_or_default();
         let says_nothing = answer.status >= 500 || answer.status == 429;
         let is_open = kind.ends_with("/still-writing")
+            || kind.ends_with("/outcome-unread")
             || (sends > 0 && (says_nothing || kind.ends_with("/not-settled")));
         if !is_open {
             return Err(problem);

@@ -232,18 +232,21 @@ impl Problem {
         )
     }
 
-    /// The store failed at a point where the server cannot say if it kept the change of the signing of the zone
-    /// `id`. A repeat with the same key says it once the store reads again.
+    /// The store failed at a point where the server cannot say if it kept a change of the signing. `read` is the
+    /// request that says what stands now, and `repeat` the one that gets the answer once the store reads again.
     /// The type `outcome-unknown` is another one: there a restore took the end, and no repeat says more.
-    pub fn outcome_unread(why: impl std::fmt::Display, id: impl std::fmt::Display) -> Self {
+    pub fn outcome_unread(
+        why: impl std::fmt::Display,
+        read: impl std::fmt::Display,
+        repeat: &str,
+    ) -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "outcome-unread",
             "The server cannot say if it kept this change",
             format!(
-                "{why}. The change can stand. Read GET /api/zones/{id}/signing, which says what stands now, \
-                 before you send another request. A repeat with the same Idempotency-Key answers what the \
-                 first request did"
+                "{why}. The change can stand. Send {read}, which says what stands now, before you send \
+                 another request. {repeat} answers what the first one did"
             ),
         )
     }

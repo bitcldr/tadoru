@@ -962,13 +962,18 @@ fn override_refusal(caller: &auth::Caller, id: &ZoneId, error: &OverrideError) -
              /api/zones/{id}/signing, which says what stands now"
         )),
         OverrideError::OtherCommand(_) => refused(error.to_string()),
-        OverrideError::Unknown(_) => Problem::outcome_unread(told(), id),
+        OverrideError::OutcomeUnread(_) => Problem::outcome_unread(
+            told(),
+            format_args!("GET /api/zones/{id}/signing"),
+            "A repeat with the same Idempotency-Key",
+        ),
         OverrideError::NotRecorded(_) => {
             Problem::storage("The change of the key was not recorded", told())
         }
         OverrideError::NothingToEnd { .. }
         | OverrideError::Lost
         | OverrideError::NoKeyFiles
+        | OverrideError::Unknown(_)
         | OverrideError::Refused(_)
         | OverrideError::TooMany { .. }
         | OverrideError::Failed { .. } => refused(told()),

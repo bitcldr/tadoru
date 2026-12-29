@@ -204,6 +204,41 @@ fn an_account_at_its_bound_hears_when_the_next_choice_is_possible() {
     }
 }
 
+/// Only where the ledger does not say how the override stands can it be carried out. A read that failed before the
+/// first write is a refusal, and a row that the ledger did not take is a fault of the store.
+/// Break: each of them is a refusal.
+#[test]
+fn an_outcome_that_nobody_knows_is_no_refusal() {
+    let why = || String::from("disk I/O error");
+    let kinds = [
+        OverrideError::OutcomeUnread(why()),
+        OverrideError::NotRecorded(why()),
+        OverrideError::Unknown(why()),
+        OverrideError::Refused(why()),
+    ]
+    .map(|error| {
+        let text = serde_json::to_value(refusal(&error)).unwrap();
+        let detail = text["detail"].as_str().unwrap();
+        assert!(detail.contains("disk I/O error"), "{detail}");
+        assert_eq!(
+            detail.contains("The change can stand. Send POST /api/zone-signing/override/check"),
+            matches!(error, OverrideError::OutcomeUnread(_)),
+            "{detail}"
+        );
+        (text["type"].clone(), text["status"].clone())
+    });
+    let kind = |word: &str, status: u16| (json!(format!("/problems/{word}")), json!(status));
+    assert_eq!(
+        kinds,
+        [
+            kind("outcome-unread", 500),
+            kind("storage", 500),
+            kind("signing-refused", 409),
+            kind("signing-refused", 409),
+        ]
+    );
+}
+
 /// The answer of an override that takes too long names its command and says that the same request can go
 /// again. Break: it says that a request with no key is a command of its own.
 #[tokio::test]

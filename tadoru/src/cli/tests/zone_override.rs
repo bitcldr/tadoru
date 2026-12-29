@@ -239,7 +239,7 @@ fn a_preview_that_does_not_print_ends_the_command() {
 /// A request whose answer is lost goes again with the same `ask`, until the server says how it ended. A
 /// refusal ends the command at once. A later answer that says nothing of the first request is no end.
 /// Breaks: a refusal is sent again. A lost answer is a failure with no second look. A full server ends a
-/// request that can still run.
+/// request that can still run. A server that cannot say how it ended ends the command.
 #[test]
 fn a_lost_answer_is_asked_for_again() {
     let writes = || problem("503 Service Unavailable", "still-writing", "it goes on");
@@ -248,6 +248,13 @@ fn a_lost_answer_is_asked_for_again() {
     let unknown = || problem("409 Conflict", "signing-unknown", "a restore ended it");
     let full = || problem("503 Service Unavailable", "too-many-changes", "it is full");
     let limited = || problem("429 Too Many Requests", "too-many-requests", "it is fast");
+    let lost = || {
+        problem(
+            "500 Internal Server Error",
+            "outcome-unread",
+            "it can stand",
+        )
+    };
     let not_known = Err("it is not known if this was done");
     for (answers, sends, says) in [
         (vec![String::new(), open(), done()], 3, Ok("the hold ended")),
@@ -274,6 +281,8 @@ fn a_lost_answer_is_asked_for_again() {
             not_known,
         ),
         (vec![writes(); SENDS + 1], SENDS, not_known),
+        (vec![lost(), done()], 2, Ok("the hold ended")),
+        (vec![lost(); SENDS + 1], SENDS, not_known),
     ] {
         let (said, _, _, sent) = against(&answers, SERVE, Some("a.test"), None);
         assert_eq!(sent.len(), sends, "{answers:?}");

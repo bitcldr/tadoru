@@ -19816,7 +19816,7 @@ export type DecideSigningOverrideErrors = {
      */
     429: Problem;
     /**
-     * The change ended with no answer, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     * The store of the state failed before the server kept anything (`storage`), the change ended with no answer, or reading the credential failed. Or the store failed and the server cannot say if it kept the override (`outcome-unread`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**

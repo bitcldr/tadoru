@@ -651,7 +651,7 @@ async fn each_refusal_has_its_type() {
             "storage",
         ),
         (
-            by_row(OverrideError::Unknown(String::from(file))),
+            by_row(OverrideError::OutcomeUnread(String::from(file))),
             500,
             "outcome-unread",
         ),

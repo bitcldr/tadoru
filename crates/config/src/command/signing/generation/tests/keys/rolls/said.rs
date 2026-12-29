@@ -456,6 +456,29 @@ fn a_refusal_of_the_store_is_the_reason_of_the_row() {
     assert_eq!(server.goal(), goal);
 }
 
+/// The ledger does not give the row of a word at a repeat. The person hears that the outcome did not read, and no
+/// refusal, because the word stands.
+/// Break: the repeat is refused.
+#[test]
+fn a_word_whose_row_does_not_read_is_no_refusal() {
+    let (_zone, server) = Zoned::doubled(KeyMode::Csk, GoalChoice::Finish);
+    let seen = server.mark();
+    server.say("k", CANCEL).unwrap();
+    // No name has this wire form.
+    let store = rusqlite::Connection::open(server.manager.control.path()).unwrap();
+    let spoil = "UPDATE signing_overrides SET apex = x'05'";
+    assert_eq!(store.execute(spoil, []).unwrap(), 1);
+    let open = server.say_at("k", CANCEL, &seen, Authority::Socket);
+    assert!(
+        matches!(
+            open,
+            Err(SayRefused::Override(OverrideError::OutcomeUnread(_)))
+        ),
+        "{open:?}"
+    );
+    assert_eq!(server.goal().unwrap().choice, RolloverChoice::Cancel);
+}
+
 /// A word about a step that is over is refused, and nothing is written. The mark tells each part of a step
 /// apart: the key file, the version and the goal.
 /// Break: the mark is not compared.

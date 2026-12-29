@@ -682,7 +682,7 @@ pub(in crate::command) mod hooks {
         LOOK.set(Some(Box::new(f)));
     }
 
-    /// Call `f` once, right after the write that ends a hold, and before the clients get the version.
+    /// Call `f` once, right after the write that ends a hold. In a release, the clients do not have its version yet.
     #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn after_the_hold(f: impl FnOnce() + 'static) {
         ENDED.set(Some(Box::new(f)));

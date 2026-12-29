@@ -883,6 +883,46 @@ fn a_refused_change_fails_the_override() {
     );
 }
 
+/// The ledger does not give the row of an override: after the change of a signed zone, after the end of a hold
+/// with no signed zone, and at a repeat. The person hears that the outcome did not read, and no refusal, because
+/// the signing ended.
+/// Breaks: the first request is refused, after the one act or the other. The repeat is.
+#[test]
+fn an_override_whose_row_does_not_read_is_no_refusal() {
+    use crate::command::signing::turn::hooks;
+
+    let setups: [(fn() -> Zoned, bool); 3] = [
+        (Zoned::new, true),
+        (Zoned::held_plain, true),
+        (Zoned::new, false),
+    ];
+    for (case, (setup, is_first)) in setups.into_iter().enumerate() {
+        let zoned = setup();
+        let server = zoned.start();
+        let ask = server.offers().unwrap();
+        let store = rusqlite::Connection::open(server.manager.control.path()).unwrap();
+        // No name has this wire form.
+        let spoil = move || {
+            let spoil = "UPDATE signing_overrides SET apex = x'05'";
+            assert_eq!(store.execute(spoil, []).unwrap(), 1);
+        };
+        if is_first {
+            hooks::after_the_hold(spoil);
+        } else {
+            server.end(&ask).unwrap();
+            spoil();
+        }
+        let open = server.end(&ask);
+        assert!(
+            matches!(open, Err(OverrideError::OutcomeUnread(_))),
+            "{case}: {open:?}"
+        );
+        let left = facts(&zoned.disk);
+        let has_left = left.holds.is_empty() && left.served_signed.is_empty();
+        assert!(has_left, "{case}");
+    }
+}
+
 /// The override ends the hold of a name where no zone asks for a signature: with each thing that can stand
 /// there, while the server runs and with it stopped. No generation is made. The person hears what the audit
 /// keeps, and a repeat hears the same, also after a start.

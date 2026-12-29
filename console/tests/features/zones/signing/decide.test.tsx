@@ -389,6 +389,19 @@ test("the question keeps its words while an unknown decision goes again", async 
   assert.equal(within(question).getAllByText(words("decide.leaveText")).length, 1)
 })
 
+test("an outcome that the server could not read is no refusal, and the same decision goes again", async () => {
+  const user = userEvent.setup()
+  const page = mount("zone", {
+    takes: [refuses(500, "outcome-unread", "the store did not read"), done("serve")],
+  })
+  await openForm(user)
+  await decide(user)
+  await drawer().findByText(words("decide.unsure"))
+  await user.click(red())
+  await waitFor(() => assert.equal(page.asks().length, 2))
+  assert.deepEqual(page.asks()[1], page.asks()[0])
+})
+
 test("a refusal after a lost try says first that the earlier try can have worked, and the form is free", async () => {
   const user = userEvent.setup()
   const page = mount("zone", {

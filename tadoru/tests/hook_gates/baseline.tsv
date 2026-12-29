@@ -1367,6 +1367,8 @@ call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune
 call	crates/config/src/command/prune/prune_rounds.rs	batch_of	command::prune::hooks::fake_arm	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/serving.rs	follow_generation	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/signing/below.rs	changed_zones	command::signing::guard::hooks::zones_compared	not(test)
+call	crates/config/src/command/signing/end_signing.rs	answer_after	command::signing::turn::hooks::hold_ended	not(test)
+call	crates/config/src/command/signing/end_signing.rs	end_in_turn	command::signing::turn::hooks::hold_ended	not(test)
 call	crates/config/src/command/signing/facts.rs	facts_on_the_disk	command::signing::guard::hooks::witness_looked	not(test)
 call	crates/config/src/command/signing/freeze.rs	append_freeze	command::signing::write::hooks::after	not(test)
 call	crates/config/src/command/signing/generation.rs	decide_change	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))

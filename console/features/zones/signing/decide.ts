@@ -138,7 +138,7 @@ export function decideStep(
     // The server keeps the outcome of each request that acted, so this one is no such request.
     if (problem.type === CHANGED) return again(wasUnsure ? "notTaken" : "changed")
     if (problem.type === LOST) return again("lost")
-    // It says no more than its words: the server uses it too where it cannot read what became of the decision.
+    // This request did nothing. Where the server cannot read what became of a decision, it answers with a 500.
     if (problem.type === REFUSED) {
       const notice: DecideNotice = { kind: "problem", problem }
       return { kind: "again", notice: wasUnsure ? { ...notice, first: phrase("earlier") } : notice }

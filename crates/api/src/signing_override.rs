@@ -315,7 +315,7 @@ pub async fn check(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "The change ended with no answer, or reading the credential failed"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), the change ended with no answer, or reading the credential failed. Or the store failed and the server cannot say if it kept the override (`outcome-unread`)"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many changes wait, the override did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
@@ -444,11 +444,16 @@ fn refusal(error: &OverrideError) -> Problem {
             "It is not known how this override ended",
             error.to_string(),
         ),
+        OverrideError::OutcomeUnread(_) => Problem::outcome_unread(
+            error,
+            "POST /api/zone-signing/override/check",
+            "The same request, sent again,",
+        ),
+        OverrideError::NotRecorded(_) => Problem::storage("The override was not recorded", error),
         OverrideError::Lost
         | OverrideError::NoKeyFiles
         | OverrideError::Unknown(_)
         | OverrideError::Refused(_)
-        | OverrideError::NotRecorded(_)
         | OverrideError::TooMany { .. }
         | OverrideError::Failed { .. }
         | OverrideError::OtherCommand(_) => refused(error.to_string()),
