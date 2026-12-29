@@ -258,13 +258,11 @@ else than the health report.
 While `sign-in.toml` turns a provider on and no login at it can start on this node, `GET /api/health`
 says why in `sign_in.reason`:
 
-| Reason                  | What to do                                                                  |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `no_console_url`        | Set `console_url` to a host and a port, with no path and no query           |
-| `secret_not_set`        | Write the [client secret](cli.md#the-provider-of-the-client-secret)          |
-| `secret_unreadable`     | Read the reason in `secrets` of the health report, and write the secret again |
-| `secret_not_bound`      | Write the secret again. It was written before the settings named a provider  |
-| `secret_other_provider` | Write the secret again. The issuer, the client id or `metadata_url` changed |
+- `no_console_url`: Set `console_url` to a host and a port, with no path and no query.
+- `secret_not_set`: Write the [client secret](cli.md#the-provider-of-the-client-secret).
+- `secret_unreadable`: Read the reason in `secrets` of the health report, and write the secret again.
+- `secret_not_bound`: Write the secret again. It was written before the settings named a provider.
+- `secret_other_provider`: Write the secret again. The issuer, the client id or `metadata_url` changed.
 
 The value is the scheme, the host and the port alone. The server takes the spelling of a browser: the host in
 lower case, no `/` at the end, and no `:443`. An IPv6 address is in its short form with no part in dots, such
