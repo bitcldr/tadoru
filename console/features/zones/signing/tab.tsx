@@ -191,21 +191,19 @@ export function SigningTab({
       {records.map((record) => (
         <DsRecord key={record.id} record={record} one={signing.ds.length === 1} />
       ))}
-      {keys.length === 0 && start === null ? null : (
-        <KeysTable rows={keys}>
-          <ChangeKey
-            signing={signing}
-            context={{ changes: writes, decides, frozen, enabled }}
-            zone={zone}
-            name={name}
-            reading={busy}
-            problem={problem}
-            onRead={onRetry}
-            held={start}
-            onHold={setStart}
-          />
-        </KeysTable>
-      )}
+      <KeysTable rows={keys}>
+        <ChangeKey
+          signing={signing}
+          context={{ changes: writes, decides, frozen, enabled }}
+          zone={zone}
+          name={name}
+          reading={busy}
+          problem={problem}
+          onRead={onRetry}
+          held={start}
+          onHold={setStart}
+        />
+      </KeysTable>
       <SignDrawer
         open={signs}
         onClose={() => setSigns(false)}

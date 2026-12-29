@@ -55,6 +55,8 @@ const RUNS = {
     failing: false,
   },
 }
+// The server reads the keys, their DS records and the mark from one file, so a file that does not read takes them all.
+const UNREADABLE = { ...SIGNED, key_file: undefined, keys: [], ds: [], key_fault: "damaged" }
 const STARTED = { tag: 60485, algorithm: "ecdsap256sha256", serial: 10, words: "Next." }
 
 const words = (name: string, values: Record<string, string> = {}) =>
@@ -101,7 +103,6 @@ const drawers = () => screen.queryAllByRole("dialog").length
 const drawer = () => within(screen.getByRole("dialog"))
 const send = () => drawer().getByRole("button", { name: own("send") }) as HTMLButtonElement
 async function openForm(user: UserEvent, name = CSK) {
-  await table()
   await user.click(await screen.findByRole("button", { name }))
   await screen.findByRole("dialog", { name })
 }
@@ -266,11 +267,13 @@ test("a refusal shows the words of the server, and the focus goes to them", asyn
 
 test("with no key file in the read after a lost end, no second start goes out", async () => {
   const user = userEvent.setup()
-  const page = open([refuses(409, "signing-unknown")], { reads: [SIGNED, { ...SIGNED, key_file: undefined }] })
+  const page = open([refuses(409, "signing-unknown")], { reads: [SIGNED, UNREADABLE] })
   await openForm(user)
   await user.click(send())
   assert.equal(await says(own("lost")), 1)
-  assert.equal(await says(own("noFile")), 1)
+  await waitFor(() => assert.equal(page.gets(), 2))
+  assert.equal(await says(own("notNow")), 1)
+  assert.equal(await says(own("lost")), 1)
   assert.equal(send().disabled, true)
   await user.click(send())
   assert.equal(page.bodies().length, 1)
@@ -335,7 +338,7 @@ test("a start with an unknown end goes when a read shows the change", async () =
 test("with an unknown end, only the key of that start has a button, whatever the zone says", async () => {
   const user = userEvent.setup()
   const page = open([refuses(500, "storage"), () => json(STARTED)], {
-    reads: [TWO, { ...TWO, state: "held", key_file: undefined }],
+    reads: [TWO, { ...UNREADABLE, state: "held" }],
   })
   await openForm(user, KSK)
   await user.click(send())
@@ -349,6 +352,27 @@ test("with an unknown end, only the key of that start has a button, whatever the
   await user.click(send())
   await waitFor(() => assert.equal(page.bodies().length, 2))
   assert.equal(page.keys()[1], page.keys()[0])
+})
+
+test("a held start that the server lost keeps its form and the words, also with no key in the read", async () => {
+  const user = userEvent.setup()
+  const page = open([refuses(500, "storage"), refuses(409, "signing-unknown")], { reads: [SIGNED, UNREADABLE] })
+  await openForm(user)
+  await user.click(send())
+  assert.equal(await says(own("unknown")), 1)
+  await waitFor(() => assert.equal(page.gets(), 2))
+  await settled()
+  await user.click(send())
+  assert.equal(await says(own("lost")), 1)
+  await waitFor(() => assert.equal(page.gets(), 3))
+  assert.equal(await says(own("notNow")), 1)
+  assert.equal(await says(own("lost")), 1)
+  assert.equal(send().disabled, true)
+  assert.equal(page.bodies().length, 2)
+  // The tab has no key and no table, and the form closes as each other one.
+  await shut(user)
+  assert.equal(screen.queryAllByRole("heading", { name: words("zones.signing.keys") }).length, 0)
+  assert.equal(offered(CSK), 0)
 })
 
 test("a zone that is not signed any more turns the button of the open form off and says so", async () => {

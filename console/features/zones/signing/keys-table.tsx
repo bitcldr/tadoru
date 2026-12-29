@@ -25,7 +25,7 @@ const features = tableFeatures({})
 const helper = createColumnHelper<typeof features, SigningKey>()
 
 // The keys of the zone in the order of the key file. A click on a row opens the key in the drawer.
-// `children` stand under the table.
+// `children` stand under the table. They stay where the last key goes, because a form of them can be open.
 export function KeysTable({ rows, children }: { rows: readonly SigningKey[]; children?: ReactNode }) {
   const { t } = useTranslation()
   // The id of the open key, so a new read of the zone moves the open panel too, and a key that went
@@ -88,15 +88,19 @@ export function KeysTable({ rows, children }: { rows: readonly SigningKey[]; chi
   )
   const table = useTable({ features, columns, data: rows as SigningKey[], getRowId: (row) => row.id })
   return (
-    <section className="flex flex-col gap-3">
-      <h2 className="font-semibold">{t("zones.signing.keys")}</h2>
-      <DataTable
-        table={table}
-        label={t("zones.signing.keys")}
-        phone="stack"
-        columns={COLUMN_CLASS}
-        opens={() => true}
-      />
+    <section className="flex flex-col gap-3 empty:hidden">
+      {rows.length === 0 ? null : (
+        <>
+          <h2 className="font-semibold">{t("zones.signing.keys")}</h2>
+          <DataTable
+            table={table}
+            label={t("zones.signing.keys")}
+            phone="stack"
+            columns={COLUMN_CLASS}
+            opens={() => true}
+          />
+        </>
+      )}
       {children}
       <KeyPanel open={open} onClose={() => setOpenId(null)} finalFocus={() => opener.current} />
     </section>
