@@ -312,3 +312,26 @@ opt-level = 3
 
 [profile.dev.package.winnow]
 opt-level = 3
+
+# The tests of the query log read and write its files thousands of times: each test of the cuts of the
+# power starts a log on each image that a cut can leave. Without these entries they take twice the
+# processor time or more. Level 1 keeps the debug checks and the overflow checks of the crate, and
+# compiles in about one and a half times the time.
+[profile.dev.package.query-log]
+opt-level = 1
+
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
+[profile.dev.package.zstd-safe]
+opt-level = 3
+
+# The random texts of the rows of those tests.
+[profile.dev.package.rand]
+opt-level = 3
+
+[profile.dev.package.rand_chacha]
+opt-level = 3
+
+[profile.dev.package.rand_core]
+opt-level = 3
