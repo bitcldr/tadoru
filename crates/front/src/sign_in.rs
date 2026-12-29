@@ -5,8 +5,8 @@
 //! provider that the secret was set for. Else no request of the login goes out.
 //!
 //! The metadata and the keys of one provider are kept for 24 hours, for the settings, the secret and
-//! the mark that they were read with. A change of one of them reads them again. At most four logins
-//! ask the provider at once.
+//! the mark that they were read with. A change of one of them reads them again. At most four asks
+//! run at once, and at most sixteen are taken.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -14,14 +14,14 @@ use std::time::Duration;
 use api::sign_in::{Ask, Begin, Begun, Check, Checked, Failed, Finish, Groups, Person, Purpose};
 use identity::{
     AskDeadline, AskReason, CallbackProblem, EndpointsDigest, FlowProblem, LoginStart, Mark,
-    PersonGroups, Provider, ProviderClient, ProviderKeys, RedirectUri, Registration,
+    OauthError, PersonGroups, Provider, ProviderClient, ProviderKeys, RedirectUri, Registration,
     RegistrationParts, TokenProblem, Verifier,
 };
 use rustls::RootCertStore;
 use settings::sign_in::Oidc;
 use tadoru_core::login_provider::HttpsUrl;
 use tadoru_core::{Secret, SharedSecret, SignInWithheld};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -31,8 +31,10 @@ use crate::secrets::{Held, SecretBook};
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::sign_in";
 
-/// The most logins that ask the provider at once.
+/// The most asks that ask the provider at once.
 const AT_ONCE: usize = 4;
+/// The most asks that are taken, the ones that run too. One more is answered at once.
+const TAKEN_MAX: usize = 16;
 /// How long a login waits for its place.
 const PLACE_WAIT: Duration = Duration::from_secs(5);
 /// How long the metadata and the keys are kept.
@@ -167,12 +169,25 @@ struct Kept {
     read: Instant,
     client: ProviderClient,
     provider: Arc<Provider>,
-    keys: Option<(Arc<ProviderKeys>, Instant)>,
+    keys: Option<Arc<ProviderKeys>>,
+    /// When the last read of the keys began, also one that failed.
+    tried: Option<Instant>,
+    /// Held while a read of the keys runs, so one runs at a time.
+    reading: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl Kept {
+    /// The kept keys, where they answer an ask now. `again` wants newer ones, which a read of
+    /// less than [`KEYS_AGAIN`] ago does not give.
+    fn answers(&self, again: bool) -> Option<Arc<ProviderKeys>> {
+        let lately = || self.tried.is_some_and(|tried| tried.elapsed() < KEYS_AGAIN);
+        self.keys.as_ref().filter(|_| !again || lately()).cloned()
+    }
 }
 
 struct Task {
     sources: Sources,
-    places: Semaphore,
+    places: Arc<Semaphore>,
     kept: Mutex<Option<Kept>>,
 }
 
@@ -201,7 +216,7 @@ pub fn spawn(
 ) -> Stopper {
     let task = Arc::new(Task {
         sources,
-        places: Semaphore::new(AT_ONCE),
+        places: Arc::new(Semaphore::new(AT_ONCE)),
         kept: Mutex::new(None),
     });
     let (stop, stopped) = oneshot::channel();
@@ -223,10 +238,39 @@ async fn run(task: Arc<Task>, mut asks: mpsc::Receiver<Ask>, mut stopped: onesho
                 None => break,
             },
         };
+        // An ask whose caller went away does not start.
+        if gone(&ask) {
+            continue;
+        }
+        while running.try_join_next().is_some() {}
+        if running.len() >= TAKEN_MAX {
+            refuse(ask);
+            continue;
+        }
         let working = Arc::clone(&task);
         running.spawn(async move { working.answer(ask).await });
     }
     running.shutdown().await;
+}
+
+/// Whether nobody waits for the answer of `ask` any more.
+fn gone(ask: &Ask) -> bool {
+    match ask {
+        Ask::Check { reply, .. } => reply.is_closed(),
+        Ask::Begin { reply, .. } => reply.is_closed(),
+        Ask::Finish { reply, .. } => reply.is_closed(),
+    }
+}
+
+/// Answer `ask` at once, as a provider that is down, because too many asks wait already.
+fn refuse(ask: Ask) {
+    tracing::debug!(target: TARGET, "too many asks of the sign-in wait, so one is refused");
+    let busy = Failed::ProviderDown;
+    match ask {
+        Ask::Check { reply, .. } => drop(reply.send(Err(busy))),
+        Ask::Begin { reply, .. } => drop(reply.send(Err(busy))),
+        Ask::Finish { reply, .. } => drop(reply.send(Err(busy))),
+    }
 }
 
 impl Task {
@@ -235,6 +279,7 @@ impl Task {
         match ask {
             Ask::Check { check, mut reply } => {
                 let answer = tokio::select! {
+                    biased;
                     () = reply.closed() => return,
                     answer = self.check(check) => answer,
                 };
@@ -242,6 +287,7 @@ impl Task {
             }
             Ask::Begin { begin, mut reply } => {
                 let answer = tokio::select! {
+                    biased;
                     () = reply.closed() => return,
                     answer = self.begin(begin) => answer,
                 };
@@ -249,6 +295,7 @@ impl Task {
             }
             Ask::Finish { finish, mut reply } => {
                 let answer = tokio::select! {
+                    biased;
                     () = reply.closed() => return,
                     answer = self.finish(finish) => answer,
                 };
@@ -258,9 +305,10 @@ impl Task {
     }
 
     /// A place among the asks of the provider, within [`PLACE_WAIT`].
-    async fn place(&self) -> Result<tokio::sync::SemaphorePermit<'_>, Failed> {
-        match tokio::time::timeout(PLACE_WAIT, self.places.acquire()).await {
-            Ok(Ok(place)) => Ok(place),
+    async fn place(&self) -> Result<Option<OwnedSemaphorePermit>, Failed> {
+        let places = Arc::clone(&self.places);
+        match tokio::time::timeout(PLACE_WAIT, places.acquire_owned()).await {
+            Ok(Ok(place)) => Ok(Some(place)),
             Ok(Err(_)) | Err(_) => Err(Failed::ProviderDown),
         }
     }
@@ -269,11 +317,21 @@ impl Task {
         ready((self.sources.settings)(), &self.sources.book).map_err(Failed::NotSetUp)
     }
 
-    async fn client(&self) -> Result<ProviderClient, Failed> {
+    /// A client over the roots of the trust store, read within the time of the ask. The place goes
+    /// with the read and comes back with it, so a read that hangs keeps its place until it ends.
+    async fn client(
+        &self,
+        place: &mut Option<OwnedSemaphorePermit>,
+        end: AskDeadline,
+    ) -> Result<ProviderClient, Failed> {
         let read = Arc::clone(&self.sources.roots);
-        let roots = tokio::task::spawn_blocking(move || read())
+        let held = place.take();
+        let reading = tokio::task::spawn_blocking(move || (read(), held));
+        let (roots, held) = tokio::time::timeout_at(end.instant(), reading)
             .await
+            .map_err(|_| logged("trust store", "the read did not end in the time of the ask"))?
             .map_err(|error| logged("trust store", &crate::ended(&error).to_string()))?;
+        *place = held;
         Ok(ProviderClient::new(roots, self.sources.version))
     }
 
@@ -282,10 +340,10 @@ impl Task {
     }
 
     async fn check(&self, check: Check) -> Result<Checked, Failed> {
-        let _place = self.place().await?;
+        let mut place = self.place().await?;
         let end = AskDeadline::start();
         let route = self.route()?;
-        let client = self.client().await?;
+        let client = self.client(&mut place, end).await?;
         let metadata = client
             .check(&check.issuer, check.metadata_url.as_ref(), route.way(), end)
             .await
@@ -305,6 +363,7 @@ impl Task {
         &self,
         mark: [u8; 16],
         ready: &Ready,
+        place: &mut Option<OwnedSemaphorePermit>,
         end: AskDeadline,
     ) -> Result<(ProviderClient, Arc<Provider>), Failed> {
         let key = Key::of(mark, ready);
@@ -331,7 +390,7 @@ impl Task {
             groups_claim: oidc.groups_claim().to_owned(),
         })
         .map_err(|problem| logged("settings", &problem.to_string()))?;
-        let client = self.client().await?;
+        let client = self.client(place, end).await?;
         let provider = client
             .provider(&Arc::new(registration), self.route()?.way(), end)
             .await
@@ -343,6 +402,8 @@ impl Task {
             client: client.clone(),
             provider: Arc::clone(&provider),
             keys: None,
+            tried: None,
+            reading: Arc::default(),
         });
         Ok((client, provider))
     }
@@ -352,7 +413,8 @@ impl Task {
     }
 
     /// The keys of `provider`: the kept ones, or ones that are read now. `again` reads them although
-    /// some are kept, at most once in [`KEYS_AGAIN`].
+    /// some are kept, at most once in [`KEYS_AGAIN`], and a read that failed counts too. One read
+    /// runs at a time, and an ask that has kept keys takes them in place of a wait.
     async fn keys(
         &self,
         client: &ProviderClient,
@@ -361,11 +423,30 @@ impl Task {
         end: AskDeadline,
     ) -> Result<Arc<ProviderKeys>, Failed> {
         let same = |kept: &Kept| Arc::ptr_eq(&kept.provider, provider);
-        if let Some(kept) = self.kept().as_ref().filter(|kept| same(kept))
-            && let Some((keys, read)) = &kept.keys
-            && (!again || read.elapsed() < KEYS_AGAIN)
-        {
-            return Ok(Arc::clone(keys));
+        let found = self.kept().as_ref().filter(|kept| same(kept)).map(|kept| {
+            let reading = Arc::clone(&kept.reading);
+            (kept.answers(again), reading, kept.keys.clone())
+        });
+        let _turn = match found {
+            Some((Some(keys), _, _)) => return Ok(keys),
+            Some((None, reading, held)) => match (Arc::clone(&reading).try_lock_owned(), held) {
+                (Ok(turn), _) => Some(turn),
+                (Err(_), Some(held)) => return Ok(held),
+                (Err(_), None) => Some(
+                    tokio::time::timeout_at(end.instant(), reading.lock_owned())
+                        .await
+                        .map_err(|_| logged("keys", "another read did not end in time"))?,
+                ),
+            },
+            // The settings changed since this ask read its provider, so nothing is kept for it.
+            None => None,
+        };
+        if let Some(kept) = self.kept().as_mut().filter(|kept| same(kept)) {
+            // A read that ended while this ask waited for its turn.
+            if let Some(keys) = kept.answers(again) {
+                return Ok(keys);
+            }
+            kept.tried = Some(Instant::now());
         }
         let keys = client
             .keys(provider, self.route()?.way(), end)
@@ -373,16 +454,16 @@ impl Task {
             .map_err(|problem| logged("keys", &problem.to_string()))?;
         let keys = Arc::new(keys);
         if let Some(kept) = self.kept().as_mut().filter(|kept| same(kept)) {
-            kept.keys = Some((Arc::clone(&keys), Instant::now()));
+            kept.keys = Some(Arc::clone(&keys));
         }
         Ok(keys)
     }
 
     async fn begin(&self, begin: Begin) -> Result<Begun, Failed> {
-        let _place = self.place().await?;
+        let mut place = self.place().await?;
         let end = AskDeadline::start();
         let ready = self.ready()?;
-        let (_, provider) = self.provider(begin.mark, &ready, end).await?;
+        let (_, provider) = self.provider(begin.mark, &ready, &mut place, end).await?;
         let start = provider.start(
             begin.state,
             begin.nonce,
@@ -399,7 +480,7 @@ impl Task {
     }
 
     async fn finish(&self, finish: Finish) -> Result<Person, Failed> {
-        let _place = self.place().await?;
+        let mut place = self.place().await?;
         let end = AskDeadline::start();
         let ready = self.ready()?;
         let Finish {
@@ -409,7 +490,7 @@ impl Task {
             now,
             clock,
         } = finish;
-        let (client, provider) = self.provider(start.mark, &ready, end).await?;
+        let (client, provider) = self.provider(start.mark, &ready, &mut place, end).await?;
         let oidc = &ready.current.oidc;
         let began = LoginStart {
             mark: Mark::new(start.mark),
@@ -432,12 +513,13 @@ impl Task {
         let redemption = client
             .redeem(grant, self.route()?.way(), end)
             .await
-            .map_err(|problem| match problem.reason {
-                AskReason::Refused(_) => {
-                    logged("token", &problem.to_string());
-                    Failed::Refused
+            .map_err(|problem| {
+                let failed = logged("token", &problem.to_string());
+                match problem.reason {
+                    // The code is spent or too old. Each other refusal is a fault of the setup.
+                    AskReason::Refused(OauthError::InvalidGrant) => Failed::Refused,
+                    _ => failed,
                 }
-                _ => logged("token", &problem.to_string()),
             })?;
         let mut keys = self.keys(&client, &provider, false, end).await?;
         let mut again = false;
@@ -447,6 +529,10 @@ impl Task {
             let failed = if confirmation {
                 match redemption.confirmation(&keys, now, clock) {
                     Ok(checked) => {
+                        // Where nothing more can be asked, the ID token says all.
+                        if !checked.asks_userinfo() {
+                            return Ok(person(checked.finish().person()));
+                        }
                         let route = self.route()?;
                         let who = client.userinfo(checked, route.way(), end).await;
                         return who.map(|who| person(who.person())).map_err(userinfo);
@@ -456,6 +542,10 @@ impl Task {
             } else {
                 match redemption.login(&keys, now, clock) {
                     Ok(checked) => {
+                        // Where nothing more can be asked, the ID token says all.
+                        if !checked.asks_userinfo() {
+                            return Ok(person(checked.finish().person()));
+                        }
                         let route = self.route()?;
                         let who = client.userinfo(checked, route.way(), end).await;
                         return who.map(|who| person(who.person())).map_err(userinfo);
@@ -518,7 +608,9 @@ fn callback(problem: CallbackProblem) -> Failed {
     logged("callback", &problem.to_string());
     match problem {
         CallbackProblem::OtherSettings | CallbackProblem::OtherEndpoints => Failed::ProviderChanged,
-        CallbackProblem::AccessDenied | CallbackProblem::Refused => Failed::Refused,
+        CallbackProblem::AccessDenied => Failed::Refused,
+        // Another error of the provider is a fault of the setup, such as a scope that it lacks.
+        CallbackProblem::Refused => Failed::ProviderDown,
         CallbackProblem::Query
         | CallbackProblem::Repeated
         | CallbackProblem::State

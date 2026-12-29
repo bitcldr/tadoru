@@ -58,6 +58,11 @@ impl AskDeadline {
         Self::after(LOGIN_TIME)
     }
 
+    /// The time of the end, for what a caller does beside the requests.
+    pub fn instant(self) -> Instant {
+        self.0
+    }
+
     pub(crate) fn after(time: Duration) -> Self {
         let now = Instant::now();
         Self(now.checked_add(time).unwrap_or(now))
@@ -154,8 +159,13 @@ impl ProviderClient {
         let metadata = read.map_err(|reason| AskProblem { step, reason })?;
         let step = AskStep::Keys;
         let answer = self.exchange(Ask::get(metadata.jwks_uri()), way, end).await;
-        let read = answer
-            .and_then(|answer| KeySet::read(&metadata, &answer.good()?).map_err(AskReason::Keys));
+        let read = answer.and_then(|answer| {
+            let keys = KeySet::read(&metadata, &answer.good()?).map_err(AskReason::Keys)?;
+            match keys.has_usable() {
+                true => Ok(()),
+                false => Err(AskReason::NoSigningKey),
+            }
+        });
         read.map_err(|reason| AskProblem { step, reason })?;
         Ok(metadata)
     }

@@ -81,6 +81,8 @@ pub enum AskReason {
     Provider(FlowProblem),
     #[error("{0}")]
     Keys(KeySetProblem),
+    #[error("the provider has no key that can check the signature of a token")]
+    NoSigningKey,
     #[error("the answer: {0}")]
     Tokens(TokensProblem),
     #[error("the answer: {0}")]

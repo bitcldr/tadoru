@@ -123,6 +123,11 @@ impl KeySet {
         })
     }
 
+    /// Whether one key of the set can check a signature.
+    pub(crate) fn has_usable(&self) -> bool {
+        self.entries.iter().any(|entry| entry.key.is_ok())
+    }
+
     /// The issuer whose keys these are.
     pub fn issuer(&self) -> &Issuer {
         &self.issuer

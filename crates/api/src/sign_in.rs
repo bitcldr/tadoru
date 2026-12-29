@@ -4,6 +4,8 @@
 //! holds the client secret, a token, or a claim other than those of the person, so this crate never
 //! sees one, and it depends on no code of the outside protocol.
 
+use std::fmt;
+
 use tadoru_core::login_provider::{ClientAuth, HttpsUrl, Issuer};
 use tadoru_core::{Clock, Secret, UnixSeconds};
 use tokio::sync::{mpsc, oneshot};
@@ -99,7 +101,7 @@ pub enum Purpose {
 }
 
 /// The start of a login. The caller makes `state`, `nonce` and `verifier` from what it keeps.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Begin {
     /// The mark of the settings in force, which the cache of the provider and each later step of the
     /// same login hold to.
@@ -110,12 +112,43 @@ pub struct Begin {
     pub purpose: Purpose,
 }
 
+/// A value of a login that no line of a log may hold.
+struct Hidden;
+
+impl fmt::Debug for Hidden {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("..")
+    }
+}
+
+impl fmt::Debug for Begin {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Begin")
+            .field("state", &self.state)
+            .field("nonce", &self.nonce)
+            .field("verifier", &Hidden)
+            .field("purpose", &self.purpose)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the browser is sent to, and what the caller keeps beside the values of [`Begin`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Begun {
     pub address: String,
     /// The digest of the endpoints of the provider of this login.
     pub endpoints: [u8; 32],
+}
+
+/// The address holds the state and the nonce, so it shows none of itself.
+impl fmt::Debug for Begun {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Begun")
+            .field("address", &Hidden)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The end of a login: the values of its start, and what the browser brought back.
@@ -172,3 +205,47 @@ pub enum Failed {
 }
 
 pub use tadoru_core::SignInWithheld as Withheld;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No `Debug` of what goes over the channel shows a state, a nonce, a verifier, a code or the
+    /// address of the browser. Break: derive `Debug` for a start or for its answer.
+    #[test]
+    fn no_debug_of_the_channel_shows_a_value_of_a_login() {
+        let secret = |text: &str| Secret::new(text.to_owned());
+        let begin = Begin {
+            mark: [1; 16],
+            state: secret("marked-state"),
+            nonce: secret("marked-nonce"),
+            verifier: [222; 32],
+            purpose: Purpose::Login,
+        };
+        let begun = Begun {
+            address: String::from("https://id.example/?state=marked-state&nonce=marked-nonce"),
+            endpoints: [1; 32],
+        };
+        let finish = Finish {
+            start: begin.clone(),
+            endpoints: [1; 32],
+            query: secret("code=marked-code&state=marked-state"),
+            now: UnixSeconds::new(1),
+            clock: Clock::Synchronized,
+        };
+        let (reply, _answer) = oneshot::channel();
+        let first = Ask::Begin {
+            begin: begin.clone(),
+            reply,
+        };
+        let (reply, _answer) = oneshot::channel();
+        let last = Ask::Finish {
+            finish: finish.clone(),
+            reply,
+        };
+        let shown = format!("{begin:?} {begun:?} {finish:?} {first:?} {last:?}");
+        for marked in ["marked", "222"] {
+            assert!(!shown.contains(marked), "{shown}");
+        }
+    }
+}

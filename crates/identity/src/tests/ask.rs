@@ -260,6 +260,29 @@ async fn the_check_holds_the_metadata_to_the_rules_of_a_login() {
     assert_eq!(problem.reason, AskReason::Provider(FlowProblem::NoS256));
 }
 
+/// A provider with no key that this server can check a signature with is no provider to set up.
+/// Break: take any list of keys.
+#[tokio::test]
+async fn the_check_needs_one_key_that_can_check_a_signature() {
+    for keys in [json!([]), json!([{"kty": "oct", "k": "c2VjcmV0"}])] {
+        let identity = id();
+        let jwks = json!({"keys": keys}).to_string();
+        let answers = [METADATA, &jwks].map(|body| Act::Say(ok(body))).to_vec();
+        let host = Host::start(&identity, answers);
+        let client = Script::to(&host).client(&identity);
+        let routes = direct();
+        let problem = client
+            .check(&registration_parts().issuer, None, way(&routes), long())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (problem.step, problem.reason),
+            (AskStep::Keys, AskReason::NoSigningKey),
+            "{keys}"
+        );
+    }
+}
+
 /// Break: ask the standard address all the same.
 #[tokio::test]
 async fn the_settings_can_name_where_the_metadata_are() {
