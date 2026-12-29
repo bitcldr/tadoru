@@ -7,6 +7,8 @@ import type { Problem } from "../../../lib/api/problem.ts"
 import { changeOwnPassword, ownPasswordStep } from "../../../features/accounts/password-change.ts"
 import { NETWORK_PROBLEM_TYPE } from "../../../lib/api/problem.ts"
 import { clear, get, set, state } from "../../../lib/session/store.ts"
+import { closeTabs, openTabs } from "../../../lib/session/tabs.ts"
+import { tabBus } from "../../tab-bus.ts"
 
 const SESSION = { identity: { id: "u-1", user: "dana", role: "admin" as const }, csrf: "token-1" }
 const BODY: NewPassword = { password: "a long new password", current: "the old password" }
@@ -17,7 +19,27 @@ function refused(status: number): Result<PasswordSet> {
   return { ok: false, problem }
 }
 
-afterEach(() => clear())
+afterEach(() => {
+  clear()
+  closeTabs()
+})
+
+test("a change that worked tells the other tabs of the logout, and a refusal tells nothing", async () => {
+  const bus = tabBus()
+  openTabs(bus.open)
+  set({ ...SESSION, expiresAt: 5000 })
+  const change = (answer: Result<PasswordSet>) =>
+    changeOwnPassword(
+      "u-1",
+      BODY,
+      async () => answer,
+      async () => undefined,
+    )
+  await change(refused(422))
+  assert.deepEqual(bus.sent, [])
+  await change(DONE)
+  assert.deepEqual(bus.sent, [{ kind: "logout", ends: 5000 }])
+})
 
 test("a change that worked ends the session with the reason logout, and counts the tokens that ended", async () => {
   set(SESSION)

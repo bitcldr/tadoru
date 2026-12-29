@@ -45,7 +45,7 @@ const CODE_FIELDS: readonly FieldSpec<"code">[] = [
 // A browser can keep a page that the user left, and show it again. So a page that hides, in each step,
 // stops its request, empties the password and the code, and goes back to the password. All of it comes
 // before the event ends, because the browser can stop the page right after it. A switch to another app,
-// such as the one with the code, does not hide the page.
+// such as the one with the code, does not hide the page. A login or a logout in another tab empties them too.
 export function LoginPage() {
   const { t } = useTranslation()
   const view = useSetupView()
@@ -232,6 +232,7 @@ function CodeForm({ send, onTaken, onBack }: CodeFormProps) {
         // The password is gone, so a page that stays asks for it again, before the form takes a code.
         if (await onDone()) flushSync(() => onBack(null))
       }}
+      onEmptied={() => onBack(null)}
     >
       <Button type="button" variant="outline" className="h-11 w-full" onClick={() => onBack(null)}>
         {t("login.back")}

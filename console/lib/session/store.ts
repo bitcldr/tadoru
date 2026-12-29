@@ -179,6 +179,13 @@ export function beginRead(): void {
   if (current.kind === "none" || current.kind === "unreachable") change(READING)
 }
 
+// Another tab changed the session of the cookie, so nothing that this tab holds is true any more. The console
+// reads the session anew. The generation changes, so a late answer to the old session changes nothing.
+export function restart(): void {
+  currentGeneration += 1
+  change(READING)
+}
+
 // The read of the session did not reach the server. Like clear, it acts only
 // on the generation of the read, and keeps a session in the store.
 export function unreachable(sentUnder: number, problem: Problem): void {

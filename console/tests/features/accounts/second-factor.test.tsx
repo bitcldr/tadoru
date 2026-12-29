@@ -518,6 +518,18 @@ test("a session that ends after an open answer says that the factor can be on", 
   }
 })
 
+test("a change in another tab after an open answer says to keep the entry in the app", async () => {
+  const user = userEvent.setup()
+  play({ put: [lost] })
+  const page = openPage()
+  await sendCode(user, await toScan(user))
+  await waitFor(() => assert.equal(screen.queryAllByRole("alert").length > 0, true))
+  act(() => session.restart())
+  await waitFor(() => assert.deepEqual(toasts, [words("factor.unsureUnseen")]))
+  page.unmount()
+  assert.equal(toasts.length, 1)
+})
+
 test("a first code that gets no answer ends after 40 seconds, and the drawer does not know", async () => {
   const user = userEvent.setup()
   const end = new AbortController()

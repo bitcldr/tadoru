@@ -105,8 +105,8 @@ From now on, the login asks for a code after your password. Each form that asks 
 code too. If you lose your phone, type one of the recovery codes in place of the code. Each one works once.
 
 The server ends your other sessions, and the panel says how many. Your tokens stay, because a script cannot
-type a code. If another tab of this browser has the console open, load that tab again. If you do not, its next
-change opens the login page.
+type a code. Each other tab of this browser that has the console open
+[starts its page again](logging-in.md#other-open-tabs), and loses changes that you did not save there.
 
 The part then says "On", since when, and how many recovery codes are left. The page reads this from the
 server each time you open it.

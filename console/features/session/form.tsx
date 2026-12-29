@@ -1,5 +1,14 @@
 import { RiEyeLine, RiEyeOffLine, RiLoader4Line } from "@remixicon/react"
-import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react"
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react"
 import { useTranslation } from "react-i18next"
 
 import { Failure } from "@/components/feedback/states"
@@ -14,6 +23,7 @@ import { type Problem, SUPERSEDED_PROBLEM_TYPE } from "@/lib/api/problem"
 import { stopSessionCalls } from "@/lib/api/session"
 import { type Message, problemMessage } from "@/lib/feedback/problem-message"
 import { latest } from "@/lib/latest"
+import { onTabMessage } from "@/lib/session/tabs"
 
 export type FieldSpec<Name extends string> = {
   name: Name
@@ -50,6 +60,8 @@ type SessionFormProps<Name extends string> = {
   takes?: (problem: Problem, value: (name: Name) => string) => boolean
   // The words of the page for a refusal, or null where the words of the server show.
   refusal?: (problem: Problem) => FieldRefusal<Name> | null
+  // Runs after another tab changed the session and this form lost its secrets. A form that sends keeps them.
+  onEmptied?: () => void
   // What stands under the button, such as "Back". It is off while the server works, like the fields.
   children?: ReactNode
 }
@@ -74,6 +86,7 @@ export function SessionForm<Name extends string>({
   first = null,
   takes,
   refusal,
+  onEmptied,
   children,
 }: SessionFormProps<Name>) {
   const { t } = useTranslation()
@@ -96,6 +109,13 @@ export function SessionForm<Name extends string>({
   usePageHide(() => {
     if (formRef.current) clearSecrets(fields, formRef.current.elements)
   })
+  // The end of an older session says nothing about what the user types here for the next one.
+  const onOtherTab = useEffectEvent((kind: string) => {
+    if (kind === "ended" || sending.current) return
+    if (formRef.current) clearSecrets(fields, formRef.current.elements)
+    onEmptied?.()
+  })
+  useEffect(() => onTabMessage(({ kind }) => onOtherTab(kind)), [])
   // When the page closes, the running request stops, so the browser drops
   // its answer and its cookie.
   useEffect(

@@ -5,7 +5,8 @@ import type { QueryClient } from "@tanstack/query-core"
 
 import { latest } from "../latest.ts"
 import * as session from "../session/store.ts"
-import type { Identity, Role } from "../session/store.ts"
+import type { Identity, Role, Session } from "../session/store.ts"
+import { tell } from "../session/tabs.ts"
 import { forgetWrongCodes, keepWrongCodes, keptWrongCodes } from "../session/wrong-codes.ts"
 import { call, isRenewing, renewed, type Result } from "./client.ts"
 import * as sdk from "./gen/sdk.gen.ts"
@@ -121,6 +122,12 @@ export async function readSession(
     .catch(() => undefined)
 }
 
+// Reads the session after session.restart. A read from before asked for another session, so it stops first.
+export async function readSessionAnew(client: QueryClient, send?: typeof fetch): Promise<void> {
+  await client.cancelQueries({ queryKey: keys.session, exact: true })
+  await readSession(client, send)
+}
+
 // The cache gives cancel, the signal of the query. A read that the cache
 // cancelled changes nothing in the store. A read past the deadline is
 // unreachable.
@@ -201,18 +208,50 @@ export function readOwnRights(send?: typeof fetch, deadline = READ_DEADLINE_MS):
   return session.get() === null ? Promise.resolve("ended") : rereadRights(session.generation(), send, deadline)
 }
 
+// Reads the session again to learn whether another tab changed it. "changed" says that the cookie opens another
+// session than the one of the store, which stays as it is. isWhole looks at the second factor too. The other
+// answers are those of readOwnRights, but an answer that came too late is no failure.
+export function lookAtSession(isWhole: boolean, send?: typeof fetch): Promise<SessionRead | "changed"> {
+  const look = (held: Session, next: Session) => isOtherSession(held, next) || (isWhole && isOtherFactor(held, next))
+  return rereadRights(session.generation(), send, READ_DEADLINE_MS, look)
+}
+
+const isOtherSession = (held: Session, next: Session) =>
+  next.identity.id !== held.identity.id ||
+  (next.csrf !== undefined && held.csrf !== undefined && next.csrf !== held.csrf)
+
+// The factor went, or it has more recovery codes than before. A login takes codes away, and never adds one. A
+// factor that came has another forgery token.
+function isOtherFactor(held: Session, next: Session): boolean {
+  const { recoveryCodesLeft: before } = held
+  const { recoveryCodesLeft: left } = next
+  if (before === undefined) return false
+  return left === undefined || left > before
+}
+
+async function rereadRights(generation: number, send: typeof fetch | undefined, deadline: number): Promise<SessionRead>
 async function rereadRights(
   generation: number,
   send: typeof fetch | undefined,
   deadline: number,
-): Promise<SessionRead> {
+  isChanged: (held: Session, next: Session) => boolean,
+): Promise<SessionRead | "changed">
+async function rereadRights(
+  generation: number,
+  send: typeof fetch | undefined,
+  deadline: number,
+  isChanged?: (held: Session, next: Session) => boolean,
+): Promise<SessionRead | "changed"> {
   const isNewest = rightsReads.start()
   const signal = AbortSignal.timeout(deadline)
   const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send }))
   const held = session.get()
   if (held === null) return "ended"
-  if (session.generation() !== generation || !isNewest()) return "failed"
+  const late = isChanged === undefined ? "failed" : "read"
+  if (session.generation() !== generation) return late
   const identity = answer.ok ? toIdentity(answer.data) : answer
+  if (answer.ok && identity.ok && isChanged?.(held, toSession(identity.data, answer.data))) return "changed"
+  if (!isNewest()) return late
   if (!answer.ok || !identity.ok) {
     explained.refusals.clear()
     return !answer.ok && endsSession(answer.problem) ? "ended" : "failed"
@@ -259,6 +298,8 @@ export async function logIn(
   const { isNewest, signal: stopped } = startSessionCall()
   const signal = AbortSignal.any([stopped, AbortSignal.timeout(deadline)])
   const answer = await call(sdk.logIn({ body: login, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
+  // The browser took the cookie, also where this answer is of no use here.
+  if (answer.ok) tell("login", endOf(answer.data))
   if (!isNewest()) return SUPERSEDED
   if (!answer.ok) return answer
   const identity = toIdentity(answer.data)
@@ -275,9 +316,14 @@ export async function logIn(
   return identity
 }
 
+function endOf(answer: unknown): number | undefined {
+  const { expires_at: end } = (answer ?? {}) as Record<string, unknown>
+  return typeof end === "number" ? end : undefined
+}
+
 // The session of an identity that the server answered. The rights, the forgery token, the
 // end and the facts of the second factor are optional, and a value of another type counts as absent.
-function toSession(identity: Identity, answer: unknown): session.Session {
+function toSession(identity: Identity, answer: unknown): Session {
   const {
     csrf,
     expires_at: expiresAt,
@@ -357,6 +403,7 @@ export function logOut(send?: typeof fetch): Promise<Result<undefined>> {
 // session of that moment, because another read can renew the session while the logout runs.
 async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Result<undefined>> {
   const account = session.get()?.identity.id
+  let ends = session.get()?.expiresAt
   session.beginLogout()
   if (isRenewing()) await renewed()
   if (signal.aborted) return SUPERSEDED
@@ -372,17 +419,22 @@ async function endSession(signal: AbortSignal, send?: typeof fetch): Promise<Res
     )
   // The session can end while the logout waits, and the browser can still have a newer cookie.
   let answer: Result<unknown> | null = session.get() === null ? null : await leave()
+  let isGone = false
   if (answer === null || (!answer.ok && answer.problem.type === FORGERY_TOKEN_PROBLEM_TYPE)) {
     const found = await cookieToken(account, signal, send)
-    if (found === "none") answer = { ok: true, data: undefined, etag: undefined }
-    else if (found === "unknown") answer = LOGOUT_UNKNOWN
+    if (found === "none") {
+      isGone = true
+      answer = { ok: true, data: undefined, etag: undefined }
+    } else if (found === "unknown") answer = LOGOUT_UNKNOWN
     else {
+      ends = found.ends
       answer = await leave(found.csrf)
       if (!answer.ok && answer.problem.type === FORGERY_TOKEN_PROBLEM_TYPE) answer = LOGOUT_UNKNOWN
     }
   }
   if (signal.aborted) return SUPERSEDED
   if (answer.ok || answer.problem.status === 401) {
+    tell(answer.ok && !isGone ? "logout" : "ended", ends)
     if (session.get()?.identity.id === account) session.clear()
     return { ok: true, data: undefined, etag: undefined }
   }
@@ -407,14 +459,22 @@ async function cookieToken(
   account: string | undefined,
   stopped: AbortSignal,
   send: typeof fetch | undefined,
-): Promise<{ csrf: string } | "none" | "unknown"> {
+): Promise<{ csrf: string; ends?: number } | "none" | "unknown"> {
   const signal = AbortSignal.any([stopped, AbortSignal.timeout(READ_DEADLINE_MS)])
   const answer = await call(sdk.readSession({ headers: SET_ELSEWHERE, signal, fetch: send, meta: IGNORE_UNAUTHORIZED }))
   if (!answer.ok) return endsSession(answer.problem) ? "none" : "unknown"
   const { id, csrf } = (answer.data ?? {}) as Record<string, unknown>
   if (typeof id !== "string") return "unknown"
   if (id !== account) return "none"
-  return typeof csrf === "string" ? { csrf } : "unknown"
+  return typeof csrf === "string" ? { csrf, ends: endOf(answer.data) } : "unknown"
+}
+
+// Ends the session in the store after a 401 or a refused forgery token, for the handler of client.ts, and tells
+// the other tabs. A late answer to an older session does neither.
+export function endRefused(sentUnder: number): void {
+  const held = session.get()
+  session.clear(sentUnder)
+  if (held !== null && session.get() === null) tell("ended", held.expiresAt)
 }
 
 // Checks the shape of the answer. The body can be empty or null, or have no

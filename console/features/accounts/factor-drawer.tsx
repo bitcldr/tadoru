@@ -94,8 +94,10 @@ function FactorSteps({ account, user, open, busy, setBusy, onClose }: Busy & Omi
     return () => {
       const now = session.state()
       if (now.kind === "none" && now.reason === "expired") warnEnded()
+      // Another tab changed the session, and the page starts again.
+      if (now.kind === "reading") warn("factor.unsureUnseen")
     }
-  }, [unsure, warnEnded])
+  }, [unsure, warn, warnEnded])
 
   // The time of the secret ends. A code that is on its way still counts, so its answer comes first.
   useEffect(() => {

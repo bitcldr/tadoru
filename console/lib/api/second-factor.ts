@@ -3,6 +3,7 @@
 // server shows once, so keep them out of every log, every storage, every address and the cache of queries.
 // Tests give their own fetch as the last parameter.
 import * as session from "../session/store.ts"
+import { tell } from "../session/tabs.ts"
 import { call, type Result, whileRenewing } from "./client.ts"
 import {
   beginFactor as postFactor,
@@ -58,6 +59,9 @@ function leavesOpen(problem: Problem): boolean {
   return problem.type === FACTOR_ON_PROBLEM_TYPE || isUnknown(problem)
 }
 
+// The other tabs of the browser drop what they show, because each secret there is one of the old factor.
+const tellFactor = () => tell("factor", session.get()?.expiresAt)
+
 async function findFactor(send?: typeof fetch): Promise<FactorFound> {
   const read = await readOwnRights(send)
   if (read !== "read") return read
@@ -65,9 +69,13 @@ async function findFactor(send?: typeof fetch): Promise<FactorFound> {
 }
 
 // Asks the server whether the factor is on. The answer can bring the forgery token of a new cookie, so it
-// counts as a renewal.
+// counts as a renewal. A change with an uncertain end comes before it, so the other tabs learn of that too.
 export function askFactor(send?: typeof fetch): Promise<FactorFound> {
-  return whileRenewing(() => findFactor(send))
+  return whileRenewing(async () => {
+    const found = await findFactor(send)
+    if (found !== "ended") tellFactor()
+    return found
+  })
 }
 
 // The interceptor of client.ts sets the forgery token, so this sets none.
@@ -137,7 +145,13 @@ export function turnFactorOn(
       ({ csrf, recovery_codes: codes, sessions_ended: ended }) =>
         isText(csrf) && areCodes(codes) && typeof ended === "number",
     )
-    if (!answer.ok) return leavesOpen(answer.problem) ? { ...answer, found: await findFactor(send) } : answer
+    if (!answer.ok) {
+      if (!leavesOpen(answer.problem)) return answer
+      const found = await findFactor(send)
+      // A factor that was on before is no change of this tab, and the tab that made it can show its codes.
+      if (answer.problem.type !== FACTOR_ON_PROBLEM_TYPE) tellFactor()
+      return { ...answer, found }
+    }
     const held = session.get()
     if (held !== null) {
       session.renew(sentUnder, {
@@ -148,6 +162,7 @@ export function turnFactorOn(
         recoveryCodesLeft: answer.data.recovery_codes.length,
       })
     }
+    tellFactor()
     return answer
   })
 }
@@ -202,6 +217,7 @@ export async function renewCodes(
   if (answer.ok && held !== null) {
     session.refresh(sentUnder, { ...held, recoveryCodesLeft: answer.data.recovery_codes.length })
   }
+  if (answer.ok || isOpenEnd(answer.problem)) tellFactor()
   return answer
 }
 
@@ -211,6 +227,7 @@ export async function renewCodes(
 export async function takeOwnFactor(account: string, mine: ProofPart, send?: typeof fetch): Promise<FactorOffAnswer> {
   const sentUnder = session.generation()
   const answer = await takeFactor(account, mine, send)
+  if (answer.ok) tellFactor()
   if (answer.ok || answer.problem.type === FACTOR_OFF_PROBLEM_TYPE) forgetFactor(sentUnder)
   else if (isOpenEnd(answer.problem) && !session.isOfAnother(account)) {
     return { ...answer, found: await askFactor(send) }

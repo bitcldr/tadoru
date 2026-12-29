@@ -3,6 +3,7 @@
 // queries wait up to 30 seconds, not 1, so a test does not fail on a busy machine. The limit of
 // each test stays 60 seconds. Each test starts in the zone UTC, whatever the zone of the
 // machine, so a time that a page shows in the zone of the browser reads the same everywhere.
+// No test talks to another one, so there is no BroadcastChannel but the one that a test brings.
 // No timer of a test file runs once the file ends and its page is gone.
 import { cleanup, configure } from "@testing-library/react"
 import { afterAll, afterEach, beforeEach, vi } from "vitest"
@@ -26,6 +27,8 @@ function keeping<T extends typeof setTimeout | typeof setInterval>(start: T): T 
     },
   })
 }
+
+Reflect.deleteProperty(globalThis, "BroadcastChannel")
 
 globalThis.setTimeout = keeping(globalThis.setTimeout)
 globalThis.setInterval = keeping(globalThis.setInterval)

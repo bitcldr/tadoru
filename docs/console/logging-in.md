@@ -83,6 +83,33 @@ Does a settings form hold changes that you did not save? Then the console first 
 page?". Click "Leave" to log out and lose the changes. Click "Cancel" to stay on the page and keep
 them.
 
+### Other open tabs
+
+All tabs of one browser share your session. So the other tabs that have the console open follow the tab that
+you use:
+
+| What you do in one tab                                           | What each other tab does                           |
+| ---------------------------------------------------------------- | -------------------------------------------------- |
+| You log out, or change your own password                         | It opens the "Log in to Tadoru" page               |
+| You log in, also with another account                            | It reads the new session, and opens its page again |
+| You turn the second factor on or off, or make new recovery codes | It opens its page again                            |
+| You send a request, and the server says that your session ended  | It asks the server, and opens the login page       |
+
+In the first three cases, the other tab removes at once all that it shows, such as recovery codes, a QR code, a
+new token or a password that you typed. In the last case, it does so after the answer of the server. The tab also
+loses changes that you did not save, and it does not ask first. A tab with the login page forgets a password or a
+code that you typed there after the first three cases, and stays on that page.
+
+The tabs send each other only the kind of the change and the time when the session ends. They send no name, no
+password and no token.
+
+A tab that you go back to asks the server if your session is still the same. If another account logged in, the
+tab shows the page of that account. If you return to the console with "Back" from another site, the page stays
+empty until the server answers. If the server does not answer then, the page shows "Tadoru does not answer".
+
+If your browser has no way to send messages between tabs, or a tab does not get one, the tab keeps what it shows
+until you go back to it.
+
 ## Change your password
 
 1. At the bottom of the sidebar, click your user name, or its first letter when the sidebar is
