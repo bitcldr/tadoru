@@ -82,6 +82,12 @@ fn each_file_goes_to_its_route() {
             refused.contains(SERVED_FILES) && refused.contains(other),
             "{refused}"
         );
+        // The refusal of a zone.toml names the commands for the signing, which work on a running server.
+        assert_eq!(
+            refused.contains("tadoru zone signing on"),
+            other.ends_with("/zone.toml"),
+            "{refused}"
+        );
     }
     for file in settings::checked_files()
         .into_iter()

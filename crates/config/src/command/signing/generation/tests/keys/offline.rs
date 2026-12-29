@@ -605,7 +605,8 @@ fn a_stopped_server_signs_nothing() {
 
 /// The way out of a zone that waits for its first version: a change that takes `[signing]` out counts once it
 /// is in force. An edit of the file alone does not. With the table back, the next start signs with the key.
-/// Breaks: the way out names an edit of the file. The look reads the file of the config root.
+/// Breaks: the way out names an edit of the file or of the configuration. The look reads the file of the
+/// config root.
 #[test]
 fn the_table_goes_before_a_stopped_import() {
     let first = First::new((true, false));
@@ -620,9 +621,9 @@ fn the_table_goes_before_a_stopped_import() {
     );
     let said = refused.to_string();
     assert!(
-        said.contains("tadoru config edit zones/example-test/zone.toml")
-            && said.contains("the file alone does not count")
-            && said.contains("--algorithm"),
+        said.contains("tadoru zone signing off example-test")
+            && said.contains("tadoru zone signing on example-test --algorithm")
+            && !said.contains("tadoru config"),
         "{said}"
     );
     std::fs::write(&file, signed).unwrap();
@@ -823,6 +824,10 @@ fn a_stopped_server_makes_a_key_in_a_hold_alone() {
         };
         let refused = refuses(&other);
         assert!(matches!(refused, SignOnError::HeldTable(_)), "{refused}");
+        // No command brings the table back, so the refusal names the write of the settings.
+        let said = refused.to_string();
+        assert!(said.contains("send PATCH /api/zones/"), "{said}");
+        assert!(!said.contains("tadoru config"), "{said}");
 
         let stopped = Stopped::on(&zoned.disk, &zoned.keys);
         if !cut.is_empty() {

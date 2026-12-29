@@ -185,6 +185,12 @@ does each name below it. A restore causes a hold, and so does a start that finds
 the signing lost. A hold never ends by time. The server ends it by itself only where it can prove the key.
 [Signing: `[signing]`](configuration.md#signing-signing) has the whole rule.
 
+`zone signing import` and `zone signing on --new-key` need `[signing]` with `enabled = true` in the
+`zone.toml` of a held zone. Where it is not there, no command writes it. While the server runs, send
+`PATCH /api/zones/<zone-id>` with `signing.enabled = true`, as [API](api.md) says. For a key that you import,
+send `signing.algorithm` too, with its algorithm. If a key file with another algorithm or another `split_keys`
+is in its place, the server refuses this. First move that file to a safe place, and keep it.
+
 You can end a hold by hand. Start the server, and run the command below. It prints DS records. Compare them
 with the ones of the parent:
 
@@ -236,11 +242,11 @@ zone, only `tadoru zone witness raise` ends the stop.
 A resolver that still has the DS record refuses an unsigned answer. So the DS record goes first.
 
 1. Remove each DS record of the zone at the parent, and each trust anchor.
-2. Set `enabled = false` in `[signing]`, with `tadoru config edit zones/<zone-id>/zone.toml`. The server
-   refuses this while the parent can still have the record, and says what is missing. The wait is at least 7
-   days, or 10 days where the server never saw the TTL of the DS record. It is longer for a long TTL. When the
-   server sees each server of the parent without the record, the wait begins.
-3. Send the change again after the wait. The server then serves the zone unsigned.
+2. Run `tadoru zone signing off <zone-id>` while the server runs. It sets `enabled = false` in `[signing]`.
+   The server refuses this while the parent can still have the record, and says what is missing. The wait is at
+   least 7 days, or 10 days where the server never saw the TTL of the DS record. It is longer for a long TTL.
+   When the server sees each server of the parent without the record, the wait begins.
+3. Run the command again after the wait. The server then serves the zone unsigned.
 
 For a name of local use, such as one below `home.arpa`, the server cannot look at the parent. Remove each
 trust anchor, and run `tadoru zone signing override <apex> --leave`. For another private name, such as

@@ -75,8 +75,8 @@ pub(super) fn says_old_ds(id: &ZoneId, apex: &Name<'_>, ends: &OpenEnds, way: Ol
         }
         OldDsWay::TurnOn => format!("To go on, run {on}, which says what to look at first"),
         OldDsWay::ImportFirst => format!(
-            "To go on, take [signing] out of zones/{id}/zone.toml, import the key, and then run {on}, \
-             which says what to look at first"
+            "To go on, run tadoru zone signing off {id}, import the key, and then run {on}, which says \
+             what to look at first"
         ),
     };
     format!(

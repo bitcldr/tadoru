@@ -75,6 +75,7 @@ one command's own.
 | `zone signing override` | Works. The server ends the hold of the name, or the signing of its zone |
 | `zone signing import` | Works. It sends the key to the server over its socket, or writes the key file with the server stopped |
 | `zone signing on`   | Refused in this version, which cannot sign zones yet. A build that can sign asks the server |
+| `zone signing off`  | Works. It asks the server over its socket. With the server stopped it is refused |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
@@ -826,6 +827,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone signing override` | An apex                                    | `--serve`, `--leave` or `--delete-zone`, and `--confirm`                 |
 | `zone signing import` | A zone, by its directory under `zones/`  | `--key-file` and `--algorithm`                                           |
 | `zone signing on` | A zone, by its directory under `zones/`      | `--new-key`, `--algorithm`, `--denial`, `--signature-days` and `--old-ds-is-gone` |
+| `zone signing off` | A zone, by its directory under `zones/`     | none                                                                     |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 | `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
@@ -1418,9 +1420,9 @@ the lines of one.
 | `--delete-zone` | It is for a signed zone whose records do not read. It ends the signing and deletes the zone, with each of its files, as a new revision. This needs a running server. Copy the files of the zone first. The server no longer uses the changes in the journal of the zone. If the file of the journal is there, it stays in the state root. If you make the zone again, give it a new ID. A zone with the old ID stops with `freeze-uncertain`, also after a restart and also if the journal is lost. It is not known if such a zone was frozen, so edits that a person made in its files during a freeze are deleted too |
 
 Before you take `--leave`, remove the DS record from the parent zone, and wait until each cache dropped
-it. While a resolver that checks signatures still has that record, it refuses the zone. An edit of
-`zone.toml` ends a signing only after the server saw for the whole wait that the parent has no DS record. The
-refusal of an earlier edit says what is missing.
+it. While a resolver that checks signatures still has that record, it refuses the zone. `zone signing off`,
+and each other change that sets `enabled = false` in `[signing]`, ends a signing only after the server saw for
+the whole wait that the parent has no DS record. The refusal of an earlier change says what is missing.
 
 The key file of a signing that ended signs nothing again, so `--serve` refuses it and says how to
 give the zone a new key.
@@ -1519,15 +1521,15 @@ three days past its TTL. If you add the DS record too early, a resolver that che
 answer of the zone that has no signature of the new key.
 
 For a zone that asks for signing and was never signed, the import with the server running is one step. To import
-with the server stopped, take the table out before the import:
+with the server stopped, turn the signing off before the import:
 
-1. Take the `[signing]` table out with `tadoru config edit zones/<zone-id>/zone.toml`, which puts the
-   change in force. A change of the file alone does not count, because the import reads the running
+1. While the server runs, run `tadoru zone signing off <zone-id>`. It writes `enabled = false` into `[signing]`,
+   and keeps the other settings. A change of the file alone does not count, because the import reads the running
    revision.
-2. With the server stopped, import the key. For a key of Ed25519 or RSA, give `--algorithm`, because the
-   zone no longer names one.
+2. Stop the server, and import the key. For a key of Ed25519 or RSA, give `--algorithm`, because the zone asks
+   for no signing now.
 3. Start the server.
-4. Put `[signing]` back with the same command, with `enabled = true` and the algorithm of the key.
+4. Run `tadoru zone signing on <zone-id> --algorithm <word>`, with the algorithm of the key.
 
 A key file that is in its place already is not deleted. It gets the name
 `keys.retired-<number>.toml` beside the new one, and the command prints it. Keep that file, because the
@@ -1537,6 +1539,21 @@ same lines as `zone signing show`.
 If an import with the server stopped says that it is not known if the key came into its place, start the server.
 The start ends the change. Until then, each later import into the zone is refused. A rollback with the server stopped is
 refused too where it changes the files of this zone.
+
+`zone signing off` turns the signing of a zone off.
+
+```bash
+tadoru zone signing off home-arpa
+```
+
+The server must run, because only the running server knows what it saw of the parent zone. The command asks it
+over the socket, so run it as the user of the server or as root. It writes `enabled = false` into `[signing]`
+of the `zone.toml` of the zone, as a new revision. A zone that was served signed or is held is refused until the
+server can end its signing, and the refusal says what is missing. It then ends with exit code 1. Remove each DS
+record at the parent zone first, as [Signing](signing.md#turn-signing-off) says. After the change the command
+prints the lines of `zone signing show`. Where `[signing]` has `enabled = false` already, it says so and changes
+nothing. If it says that it is not known
+if the signing is off, run `tadoru zone signing show <zone-id>`.
 
 `zone signing on` turns the signing of a zone on. The server must run, because it makes the signatures. The
 command asks it over the socket, so run it as the user of the server or as root. It writes `[signing]` with

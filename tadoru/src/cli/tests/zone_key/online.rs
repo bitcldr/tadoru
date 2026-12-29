@@ -396,6 +396,95 @@ fn a_held_name_gets_the_steps_of_a_running_server() {
     assert!(!said.contains("start the server"), "{said}");
 }
 
+/// The result of `zone signing off` against a server that answers the `PATCH` with `answer`, and the
+/// requests that it got.
+fn run_off(answer: String) -> (Result<String, String>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = fake_server_of(dir.path(), move |request| {
+        if request.starts_with("PATCH ") {
+            answer.clone()
+        } else if request.contains("/signing ") {
+            shows("not_signed")
+        } else {
+            http("200 OK", "ETag: \"8.abc\"\r\n", "{}")
+        }
+    });
+    let server = fake_running(dir.path());
+    let done = off(&server, &ZoneId::new("a-test").unwrap());
+    let seen = seen.lock().unwrap();
+    let changes = seen.iter().filter(|one| !one.starts_with("GET "));
+    (done, changes.cloned().collect())
+}
+
+/// `off` sends the one setting against the revision that it read, once, and with no key, so a zone whose
+/// signing is off spends no revision. The words say whether this run changed the zone.
+/// Breaks: the request has a key, so each run makes a revision. It goes with no `If-Match`. A revision that
+/// did not move reads as a change of this run.
+#[test]
+fn signing_off_sends_the_setting_against_the_read() {
+    let (said, sent) = run_off(done(json!({"revision": 9})));
+    let said = said.unwrap();
+    assert!(said.contains("the signing is off, as revision 9"), "{said}");
+    assert!(said.contains("zone a-test (a.test.)"), "{said}");
+    let [change] = sent.as_slice() else {
+        panic!("{sent:?}");
+    };
+    assert!(
+        change.starts_with("PATCH http://localhost/api/zones/a-test "),
+        "{change}"
+    );
+    assert!(
+        change.to_ascii_lowercase().contains("if-match: \"8.abc\""),
+        "{change}"
+    );
+    assert_eq!(key_of(change), None, "{change}");
+    let (_, body) = change.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap(),
+        json!({"signing.enabled": false})
+    );
+    let said = run_off(done(json!({"revision": 8}))).0.unwrap();
+    assert!(said.contains("off already"), "{said}");
+}
+
+/// A refusal of `off` keeps the words of the server and says that nothing changed only where the answer
+/// shows that. An answer that is lost or open names the command that says what stands, and is not sent again.
+/// Breaks: a lost answer reads as a refusal, or is sent again. An open answer says that nothing changed.
+#[test]
+fn signing_off_says_what_is_known() {
+    let (said, _) = run_off(problem(
+        "409 Conflict",
+        "signing-refused",
+        "the DS record is there",
+    ));
+    let said = said.unwrap_err();
+    assert!(said.starts_with("nothing changed: "), "{said}");
+    assert!(said.contains("the DS record is there"), "{said}");
+    for answer in [
+        String::new(),
+        problem("409 Conflict", "outcome-unknown", "why"),
+        problem("409 Conflict", "unfinished", "why"),
+        problem("500 Internal Server Error", "storage", "why"),
+        done(json!({})),
+    ] {
+        let (said, sent) = run_off(answer);
+        let said = said.unwrap_err();
+        assert!(said.contains("not known if the signing is off"), "{said}");
+        assert!(said.contains("tadoru zone signing show a-test"), "{said}");
+        assert!(!said.contains("nothing changed"), "{said}");
+        assert_eq!(sent.len(), 1, "{sent:?}");
+    }
+}
+
+/// Only the running server can end a signing, so with none the command says to start it.
+/// Break: the command writes the file of a stopped server, or says nothing about the start.
+#[test]
+fn signing_off_needs_the_running_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = super::super::off(&fake_roots(dir.path()), "a-test").unwrap_err();
+    assert!(said.contains("Start the server"), "{said}");
+}
+
 /// A listener that answers each request of a connection in turn. Its drop ends the thread and the
 /// listener.
 struct Kept {

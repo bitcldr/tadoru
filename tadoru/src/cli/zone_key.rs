@@ -1,5 +1,5 @@
-//! `tadoru zone signing import` and `tadoru zone signing on`. With the server stopped, both change a key
-//! file under the lock of the state root. While it runs, both ask it over the socket ([`online`]).
+//! `tadoru zone signing import`, `on` and `off`. With the server stopped, the first two change a key
+//! file under the lock of the state root. While it runs, each asks it over the socket ([`online`]).
 //!
 //! A private key comes from a file or from standard input, straight from the descriptor into one wiped
 //! buffer. It is read after each look that needs no key, so a refusal of such a look leaves the input as
@@ -285,6 +285,19 @@ pub(super) fn on(roots: &Roots, zone: &str, asks: Settings) -> Result<String, St
         .turn_on(&command, &Stopped::by(), &on, state::backup::now())
         .map_err(|why| refusal(&stopped.id, why))?;
     stopped.says((done.key, done.problem))
+}
+
+/// Turn the signing of the zone off, over the socket of the server that runs. It has no way with the server
+/// stopped: the end of a signing rests on what the running server saw of the parent zone.
+pub(super) fn off(roots: &Roots, zone: &str) -> Result<String, String> {
+    let id = zone_id(zone)?;
+    let Some(server) = answering(roots)? else {
+        return Err(String::from(
+            "no server answers, and only the running server can end a signing, because it has what it saw of \
+             the parent zone. Nothing changed. Start the server, and run this again",
+        ));
+    };
+    online::off(&server, &id)
 }
 
 fn choice<T>(asked: Option<T>) -> SignChoice<T> {

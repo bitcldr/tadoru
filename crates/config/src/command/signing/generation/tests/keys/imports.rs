@@ -275,6 +275,10 @@ fn what_an_import_does_not_take() {
     let server = bare.start();
     let refused = server.refuses_import(&bare.keys, &edwards, &asked(), "no table in a hold");
     assert!(matches!(refused, SignOnError::HeldImport(_)), "{refused}");
+    // No command brings the table back, so the refusal names the write of the settings.
+    let said = refused.to_string();
+    assert!(said.contains("send PATCH /api/zones/"), "{said}");
+    assert!(!said.contains("tadoru config"), "{said}");
 
     let first = First::new((true, false));
     let server = first.start();

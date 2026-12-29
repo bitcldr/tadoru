@@ -10,6 +10,7 @@ use tadoru_core::rights::Rights;
 use super::super::turns::outside;
 use super::brought::Bare;
 use super::firsts::First;
+use super::imports::Pem;
 use super::on::{account, ended, on, with_new_key};
 use super::*;
 use crate::command::SeenVersions;
@@ -184,6 +185,23 @@ fn an_admin_alone_gives_the_word() {
         server.on_by("k2", &gone(on(), open), admin).unwrap();
         assert_eq!(mark(&server), None, "{case}");
     }
+}
+
+/// An import into a zone that waits for its first signature after an end of its signing names the command
+/// that turns the signing off, which a running server takes.
+/// Break: the refusal sends a person to take the table out of `zone.toml` by hand.
+#[test]
+fn an_import_after_an_end_names_signing_off() {
+    let zone = Ended::waits();
+    let server = zone.start();
+    let key = Pem::of(&octets_of(&new_file(APEX, 3)));
+    let refused = server.import("k0", &key).unwrap_err();
+    assert_eq!(way_of(&refused), OldDsWay::ImportFirst);
+    let said = refused.to_string();
+    assert!(
+        said.contains("run tadoru zone signing off example-test, import the key"),
+        "{said}"
+    );
 }
 
 /// The role is asked for again in the turn that writes the word. An admin whose rights are too old by

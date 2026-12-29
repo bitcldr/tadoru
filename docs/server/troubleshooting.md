@@ -2268,7 +2268,7 @@ These lines come from `zone signing import` and `zone signing on`:
 | `is not held, so turning its signing on makes signatures` | Start the server, and run the same command again |
 | `the change failed:` | Run `tadoru zone signing show <zone-id>`, which says which key is in its place. Repair the cause that the line gives |
 | `belongs to user` | Run the command as that user, as in `sudo -u tadoru`. Nothing was read or changed |
-| `asks for signing, and only the running server` | Take `[signing]` out with `tadoru config edit` first, as [CLI](cli.md#tadoru-zone) says |
+| `asks for signing, and only the running server` | Start the server and import there. To import with the server stopped, turn the signing off first, as [CLI](cli.md#tadoru-zone) says |
 | `the facts of the signing are lost` | Start the server, and read the reason of the stop with `tadoru zone list` |
 | `cannot be used`, with the path of a key file | The file can hold the key of the zone, so the command keeps it. Repair the cause that the line gives, or move the file to a safe place |
 

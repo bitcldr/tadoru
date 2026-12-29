@@ -76,6 +76,17 @@ pub enum ZoneSigningCommand {
         #[command(flatten)]
         settings: zone_key::Settings,
     },
+    /// Turn the signing of a zone off.
+    ///
+    /// The server must run, because it has the evidence for the end of the signing. A resolver that still has
+    /// the DS record refuses an unsigned answer, so remove that record at the parent zone first. The server
+    /// refuses the command until the wait for it is over, and says what is missing. It asks the server over
+    /// the socket.
+    Off {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
 }
 
 /// Run `what`. It gives the name of the command and what to print, or why it did nothing.
@@ -116,6 +127,11 @@ pub(super) fn run(
             zone_key::is_open()
                 .and_then(|()| roots())
                 .and_then(|roots| zone_key::on(&roots, &zone, settings)),
+        ),
+        // No look at what the build can sign: the command makes no key and no signature.
+        ZoneSigningCommand::Off { zone } => (
+            "signing off",
+            roots().and_then(|roots| zone_key::off(&roots, &zone)),
         ),
     }
 }

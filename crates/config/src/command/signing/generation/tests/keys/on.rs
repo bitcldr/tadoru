@@ -657,9 +657,9 @@ fn a_held_name_gets_a_key_alone() {
             ..ed25519()
         };
         let refused = server.refuses(&zone.keys, &other, name).to_string();
-        let edit = refused.find("tadoru config edit zones/example-test/zone.toml");
+        let table = refused.find("send PATCH /api/zones/example-test");
         let new = refused.find("tadoru zone signing on example-test --new-key");
-        assert!(edit.is_some() && edit < new, "{refused}");
+        assert!(table.is_some() && table < new, "{refused}");
         let no_admin = SignOn {
             may_replace: false,
             ..with_new_key()

@@ -141,11 +141,11 @@ pub enum SignOnError {
     HasServer,
     /// An import with the server stopped, into a zone that waits for its first version.
     #[error(
-        "the zone {0} asks for signing, and only the running server makes its first signature. To \
-         import a key with the server stopped, take [signing] out first with tadoru config edit \
-         zones/{0}/zone.toml, which puts the change in force. A change of the file alone does not count. \
-         Then import the key again, with --algorithm for a key of ed25519 or rsasha256. Start the server, \
-         and put [signing] back with the same command and with that algorithm"
+        "the zone {0} asks for signing, and only the running server makes its first signature. Start the \
+         server, and run the import again. To import the key with the server stopped, first run tadoru zone \
+         signing off {0} on the running server. Then stop the server and import the key, with --algorithm \
+         for a key of ed25519 or rsasha256. Start the server, and run tadoru zone signing on {0} \
+         --algorithm with the algorithm of the key"
     )]
     NeedsSignature(ZoneId),
     #[error("the last change of the zone {0} is not settled. Run this again")]
@@ -225,15 +225,17 @@ pub enum SignOnError {
     IsHeld { zone: ZoneId, apex: Name<'static> },
     #[error(
         "the name of the zone {0} is held, and its zone.toml does not ask for this signing. Bring the \
-         table back first: tadoru config edit zones/{0}/zone.toml, with [signing], enabled = true and \
-         the values that you ask for. Then run tadoru zone signing on {0} --new-key"
+         table back first: on the running server, send PATCH /api/zones/{0} with signing.enabled = true \
+         and the signing values that you ask for. A key file of another form in its place has to move to a \
+         safe place first: keep it. Then run tadoru zone signing on {0} --new-key"
     )]
     HeldTable(ZoneId),
     /// An import, where a held name has no table.
     #[error(
         "the name of the zone {0} is held, and its zone.toml asks for no signing. Bring the table back \
-         first: tadoru config edit zones/{0}/zone.toml, with [signing], enabled = true and the \
-         algorithm of the key. Then import the key again"
+         first: on the running server, send PATCH /api/zones/{0} with signing.enabled = true and \
+         signing.algorithm = the algorithm of the key. A key file of another form in its place has to move \
+         to a safe place first: keep it. Then import the key again"
     )]
     HeldImport(ZoneId),
     #[error(

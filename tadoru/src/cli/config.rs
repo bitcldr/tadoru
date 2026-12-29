@@ -530,11 +530,18 @@ pub(super) fn route_of(name: &str) -> Result<&'static str, String> {
         settings::node::FILE => Ok("/api/node"),
         settings::blocking::FILE => Ok("/api/blocking"),
         settings::clients::FILE => Ok("/api/clients"),
-        other => Err(format!(
-            "a running server takes {} over its socket, and not {other}. Stop the server to \
-             change a file it does not serve",
-            SERVED_FILES
-        )),
+        other => {
+            let signing = match other.ends_with("/zone.toml") {
+                true => {
+                    ". To turn the signing of a zone on or off, run `tadoru zone signing on` or `off`"
+                }
+                false => "",
+            };
+            Err(format!(
+                "a running server takes {SERVED_FILES} over its socket, and not {other}. Stop the \
+                 server to change a file it does not serve{signing}"
+            ))
+        }
     }
 }
 

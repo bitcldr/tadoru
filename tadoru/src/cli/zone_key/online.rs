@@ -1,6 +1,6 @@
-//! `tadoru zone signing on` and `import` while the server runs: `PUT` on the signing of the zone and
-//! `POST` on its key import, over the socket. The server makes the key and the signatures, and it judges
-//! what stands at the zone.
+//! `tadoru zone signing on`, `off` and `import` while the server runs: `PUT` on the signing of the zone,
+//! `PATCH` on the zone and `POST` on its key import, over the socket. The server makes the key and the
+//! signatures, and it judges what stands at the zone.
 
 use hyper::Method;
 use serde_json::{Value, json};
@@ -9,10 +9,10 @@ use zone::ZoneId;
 
 use super::{DenialKind, KeyAlgorithm, Settings, held_steps};
 use crate::cli::asking;
-use crate::cli::random_key;
 use crate::cli::secret::online::Online;
 use crate::cli::zone_change::{Gave, Waits, named, tries, wrote_nothing};
 use crate::cli::zone_command::zone_signing::{lines, online as shown};
+use crate::cli::{random_key, revision_of, revision_of_tag};
 use crate::socket::held::{ANSWER_LIMIT, Answered, Unanswered};
 use crate::socket::{Answer, Running};
 
@@ -92,6 +92,72 @@ pub(super) fn on(
         ),
     };
     super::ended(id, said, is_whole)
+}
+
+/// Turn the signing of the zone off: `PATCH /api/zones/{id}` with `signing.enabled` against the revision of a
+/// read, so a change that landed in between is not written over. It sends no key and sends once, as `zone
+/// disable` does: a change that changes nothing then spends no revision, and the answer says that nothing changed.
+pub(super) fn off(server: &Running, id: &ZoneId) -> Result<String, String> {
+    let route = format!("/api/zones/{id}");
+    let read = asking(server.read(&route))?;
+    if !read.ok() {
+        return Err(format!("nothing changed: {}", read.problem()));
+    }
+    let Some(before) = read.tag else {
+        return Err(format!(
+            "nothing changed: the server gave no entity tag with its read of zone {id}, so this cannot send \
+             the change against it"
+        ));
+    };
+    let not_known = || {
+        format!(
+            "It is not known if the signing is off. Run `tadoru zone signing show {id}`, which says what \
+             stands now"
+        )
+    };
+    let body = json!({"signing.enabled": false}).to_string();
+    let answer = asking(server.change("PATCH", &route, &body, Some(&before)))
+        .map_err(|why| format!("{why}. {}", not_known()))?;
+    if !answer.ok() {
+        return Err(refused_off(&answer, not_known));
+    }
+    let Some(revision) = revision_of(&answer.body) else {
+        return Err(format!(
+            "the server answered {} and said nothing about a revision. {}",
+            answer.status,
+            not_known()
+        ));
+    };
+    let first = match revision_of_tag(&before).is_some_and(|before| revision <= before) {
+        true => format!("zone {id}: the signing is off already, and this run changed nothing"),
+        false => format!("zone {id}: the signing is off, as revision {revision}"),
+    };
+    // The read changes nothing, so its failure is no failure of the change.
+    let now = shown(server, id).ok();
+    Ok(match now.and_then(|now| lines(&now)) {
+        Some(lines) => format!("{first}\n{}\n", lines.join("\n")),
+        None => format!(
+            "{first}\nThe signing of the zone did not read. Run `tadoru zone signing show {id}`\n"
+        ),
+    })
+}
+
+/// A refusal of [`off`]. It says that nothing changed only where the answer shows that.
+fn refused_off(answer: &Answer, not_known: impl Fn() -> String) -> String {
+    let kind = crate::cli::problem_type(answer);
+    let is_open = match kind.as_deref() {
+        Some(
+            "/problems/not-settled"
+            | "/problems/unfinished"
+            | "/problems/already-refused"
+            | "/problems/outcome-unknown",
+        ) => true,
+        _ => answer.status == 500 || (answer.status == 503 && !wrote_nothing(answer)),
+    };
+    match is_open {
+        true => format!("{}. {}", named(answer), not_known()),
+        false => format!("nothing changed: {}", answer.problem()),
+    }
 }
 
 fn not_known(id: &ZoneId) -> String {
