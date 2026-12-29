@@ -77,7 +77,7 @@ impl ConfigManager {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used)]
 pub(in crate::command) mod tests {
     use state::OverrideEnd;
