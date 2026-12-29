@@ -21424,7 +21424,7 @@ export type CancelRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unread`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -21508,7 +21508,7 @@ export type ConfirmRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     * The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unread`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -21592,7 +21592,7 @@ export type FinishRolloverErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     * The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unread`), so read the zone again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**

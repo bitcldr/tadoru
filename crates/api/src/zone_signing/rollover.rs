@@ -332,7 +332,7 @@ pub async fn start(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unread`), so read the zone again"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
@@ -392,7 +392,7 @@ pub async fn finish(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unknown`), so read the zone again"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), or reading the credential failed. Or the store failed and the server cannot say if it kept the choice (`outcome-unread`), so read the zone again"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, the choice did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
@@ -458,7 +458,7 @@ pub async fn cancel(
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body is JSON and not one that this route can use (`unreadable-body`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unknown`), so read the zone again"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "The store of the state failed before the server kept anything (`storage`), the signing of the zone was not read (`signing-unread`), or reading the credential failed. Or the store failed and the server cannot say if it kept the statement (`outcome-unread`), so read the zone again"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, too many changes wait, a change holds the zones (`signing-busy`), the statement did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping"),
     ),
 )]
@@ -962,7 +962,7 @@ fn override_refusal(caller: &auth::Caller, id: &ZoneId, error: &OverrideError) -
              /api/zones/{id}/signing, which says what stands now"
         )),
         OverrideError::OtherCommand(_) => refused(error.to_string()),
-        OverrideError::Unknown(_) => Problem::outcome_unknown(told(), id),
+        OverrideError::Unknown(_) => Problem::outcome_unread(told(), id),
         OverrideError::NotRecorded(_) => {
             Problem::storage("The change of the key was not recorded", told())
         }

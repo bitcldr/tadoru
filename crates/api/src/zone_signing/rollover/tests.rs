@@ -653,7 +653,7 @@ async fn each_refusal_has_its_type() {
         (
             by_row(OverrideError::Unknown(String::from(file))),
             500,
-            "outcome-unknown",
+            "outcome-unread",
         ),
         (not_settled("another").into(), 409, "not-settled"),
     ];

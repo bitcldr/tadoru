@@ -234,10 +234,11 @@ impl Problem {
 
     /// The store failed at a point where the server cannot say if it kept the change of the signing of the zone
     /// `id`. A repeat with the same key says it once the store reads again.
-    pub fn outcome_unknown(why: impl std::fmt::Display, id: impl std::fmt::Display) -> Self {
+    /// The type `outcome-unknown` is another one: there a restore took the end, and no repeat says more.
+    pub fn outcome_unread(why: impl std::fmt::Display, id: impl std::fmt::Display) -> Self {
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "outcome-unknown",
+            "outcome-unread",
             "The server cannot say if it kept this change",
             format!(
                 "{why}. The change can stand. Read GET /api/zones/{id}/signing, which says what stands now, \
