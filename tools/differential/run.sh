@@ -219,7 +219,8 @@ BIND_RUN=""
 IXFR=""
 ZONEMD=""
 ZONEMD_RUN=""
-SIGNED=""
+# `yes` in --bind-signed and its control. SIGNED_RUN is `torn` in the control.
+BINDSIGNED=""
 SIGNED_RUN=""
 LOCALROOT=""
 CATALOG=""
@@ -306,8 +307,8 @@ while [ $# -gt 0 ]; do
 	--xot) form "$1"; XOT=1; shift ;;
 	--bind-zonemd) form "$1"; ZONEMD=1; shift ;;
 	--bind-zonemd-control) form "$1"; ZONEMD=1; ZONEMD_RUN=off; shift ;;
-	--bind-signed) form "$1"; SIGNED=1; shift ;;
-	--bind-signed-control) form "$1"; SIGNED=1; SIGNED_RUN=torn; shift ;;
+	--bind-signed) form "$1"; BINDSIGNED=yes; shift ;;
+	--bind-signed-control) form "$1"; BINDSIGNED=yes; SIGNED_RUN=torn; shift ;;
 	--unbound-scratch) form "$1"; UNBOUND_RUN=scratch; shift ;;
 	--unbound-control) form "$1"; UNBOUND_RUN=control; shift ;;
 	--unbound) form "$1"; UNBOUND_RUN=live; shift ;;
@@ -522,7 +523,7 @@ fi
 
 # The signed zones of BIND: a run of its own, in bind-signed.sh, which takes the helpers of
 # bind-primary.sh.
-if [ -n "$SIGNED" ]; then
+if [ -n "$BINDSIGNED" ]; then
 	# shellcheck source=tools/differential/bind-primary.sh
 	. "$here/bind-primary.sh"
 	# shellcheck source=tools/differential/bind-signed.sh
