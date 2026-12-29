@@ -91,14 +91,17 @@ pub(crate) fn asks(state: &ApiState, rights: &Rights) -> bool {
     }
 }
 
+/// What a session hears that has to turn a second factor on first. It is the same for each request.
+pub(crate) const NEEDED: &str = "this server asks this account for a second factor, and it has none. Until one is on, \
+                                 this session can read itself, end itself and turn a second factor on";
+
 /// The answer to a session that has to turn a second factor on first. It names no setting and no right.
-fn needed() -> Problem {
+pub(crate) fn needed() -> Problem {
     Problem::new(
         StatusCode::FORBIDDEN,
         "enrollment-needed",
         "This account needs a second factor",
-        "this server asks this account for a second factor, and it has none. Until one is on, this session can read \
-         itself, end itself and turn a second factor on",
+        NEEDED,
     )
 }
 

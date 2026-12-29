@@ -291,10 +291,13 @@ pub(crate) fn fixed(mut problem: Problem, setting: Setting) -> Problem {
     problem
 }
 
-/// Whether a fixed refusal keeps `detail`: a sentence of the walk, or fixed words of the settings
-/// ([`settings::xot_input::is_fixed`]), each of which repeats no part of a value.
+/// Whether a fixed refusal keeps `detail`: a sentence of the walk, fixed words of the settings
+/// ([`settings::xot_input::is_fixed`]), or the words to a session that has to turn a second factor on first. Each
+/// of them repeats no part of a value.
 fn kept_detail(detail: &str) -> bool {
-    SENTENCES.contains(&detail) || settings::xot_input::is_fixed(detail)
+    SENTENCES.contains(&detail)
+        || settings::xot_input::is_fixed(detail)
+        || detail == crate::auth::factor_rule::NEEDED
 }
 
 /// The `setting` that a fixed refusal keeps of `place`: a field whole, and a place as

@@ -118,7 +118,8 @@ fn four_rows_serve_a_session_that_has_to_enroll() {
     );
 }
 
-/// The document says on each closed row that such a session gets a 403, and on no other row. Break: leave the read of
+/// The document says on each closed row that such a session gets a 403, and on no other row. Each row that asks for a
+/// caller, the open ones for such a session too, says that a factor can be unread. Break: leave the read of
 /// one's own things with no 403.
 #[test]
 fn the_document_says_which_rows_are_closed() {
@@ -134,6 +135,12 @@ fn the_document_says_which_rows_are_closed() {
             refused.matches(TO_ENROLL.1).count(),
             usize::from(closed),
             "{method} {}: {refused}",
+            route.path
+        );
+        let unread = answers["500"]["description"].as_str().unwrap_or_default();
+        assert!(
+            route.needs == Needs::Open || unread.contains("cannot read whether it has one"),
+            "{method} {}: {unread}",
             route.path
         );
     }

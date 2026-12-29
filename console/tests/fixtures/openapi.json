@@ -101,7 +101,7 @@
             }
           },
           "500": {
-            "description": "Reading the store failed, or one group does not read in this build. Such a group can still be deleted by its identifier, which the answer names",
+            "description": "Reading the store failed, or one group does not read in this build. Such a group can still be deleted by its identifier, which the answer names. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -254,7 +254,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -378,7 +378,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -550,7 +550,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed, or the group does not read in this build",
+            "description": "Reading or writing the store failed, or the group does not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -735,7 +735,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -867,7 +867,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1061,7 +1061,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed, or the rights that are there do not read in this build",
+            "description": "Reading or writing the store failed, or the rights that are there do not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1163,7 +1163,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1330,7 +1330,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1460,7 +1460,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1594,7 +1594,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1776,7 +1776,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1946,7 +1946,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2128,7 +2128,7 @@
             }
           },
           "500": {
-            "description": "Reading the account or writing the codes failed, and the old codes stay. Or: the stored password of the account is damaged",
+            "description": "Reading the account or writing the codes failed, and the old codes stay. Or: the stored password of the account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2281,7 +2281,7 @@
             }
           },
           "500": {
-            "description": "Reading the store failed, or a role or a right of the account or of one of its groups does not read in this build",
+            "description": "Reading the store failed, or a role or a right of the account or of one of its groups does not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2468,7 +2468,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed, or the rights that are there do not read in this build",
+            "description": "Reading or writing the store failed, or the rights that are there do not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2602,7 +2602,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2786,7 +2786,7 @@
             }
           },
           "500": {
-            "description": "Reading the account or writing the token failed, or the stored password of your account is damaged",
+            "description": "Reading the account or writing the token failed, or the stored password of your account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2972,7 +2972,7 @@
             }
           },
           "500": {
-            "description": "Reading the account or the write failed, and no second factor is on",
+            "description": "Reading the account or the write failed, and no second factor is on. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3148,7 +3148,7 @@
             }
           },
           "500": {
-            "description": "Reading the account or writing the seed failed, and nothing changed. Or: the stored password of the account is damaged",
+            "description": "Reading the account or writing the seed failed, and nothing changed. Or: the stored password of the account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3332,7 +3332,7 @@
             }
           },
           "500": {
-            "description": "Reading the account or the write failed, and the second factor stays. Or: the stored password of your account is damaged",
+            "description": "Reading the account or the write failed, and the second factor stays. Or: the stored password of your account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3540,7 +3540,7 @@
             }
           },
           "500": {
-            "description": "Reading the audit failed (`storage`)",
+            "description": "Reading the audit failed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3680,7 +3680,7 @@
             }
           },
           "500": {
-            "description": "Reading the audit failed (`storage`)",
+            "description": "Reading the audit failed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3843,7 +3843,7 @@
             }
           },
           "500": {
-            "description": "Asked for the text, and reading the generation failed",
+            "description": "Asked for the text, and reading the generation failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4007,7 +4007,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4189,7 +4189,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4289,7 +4289,7 @@
             }
           },
           "500": {
-            "description": "Reading the store failed",
+            "description": "Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4479,7 +4479,7 @@
             }
           },
           "500": {
-            "description": "Reading the ledger failed, or reading the credential failed",
+            "description": "Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4571,6 +4571,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4747,7 +4757,7 @@
             }
           },
           "500": {
-            "description": "`blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`",
+            "description": "`blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4913,7 +4923,7 @@
             }
           },
           "500": {
-            "description": "A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did",
+            "description": "A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5043,6 +5053,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
@@ -5138,6 +5158,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5289,9 +5319,9 @@
             }
           },
           "500": {
-            "description": "The pass ended without an answer",
+            "description": "The pass ended without an answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -5415,7 +5445,7 @@
             }
           },
           "500": {
-            "description": "The file of the running revision does not read as its record says (`storage`), or the read did not end (`internal`)",
+            "description": "The file of the running revision does not read as its record says (`storage`), or the read did not end (`internal`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5660,7 +5690,7 @@
             }
           },
           "500": {
-            "description": "The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`",
+            "description": "The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5831,7 +5861,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command in `command`, its outcome is not known: send it again with the same key, or look for the command in `GET /api/revisions`",
+            "description": "Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command in `command`, its outcome is not known: send it again with the same key, or look for the command in `GET /api/revisions`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5972,9 +6002,9 @@
             }
           },
           "500": {
-            "description": "The pass ended without an answer",
+            "description": "The pass ended without an answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
-              "application/json": {
+              "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
                 }
@@ -6049,6 +6079,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6186,6 +6226,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
@@ -6299,6 +6349,16 @@
           },
           "429": {
             "description": "Another browse is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6442,7 +6502,7 @@
             }
           },
           "500": {
-            "description": "The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again",
+            "description": "The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6564,6 +6624,16 @@
           },
           "429": {
             "description": "Another browse or search is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6725,7 +6795,7 @@
             }
           },
           "500": {
-            "description": "Reading `clients.toml` of the running revision failed, for either answer",
+            "description": "Reading `clients.toml` of the running revision failed, for either answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6889,7 +6959,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7078,7 +7148,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7270,7 +7340,7 @@
             }
           },
           "500": {
-            "description": "Reading the ledger failed, or reading the credential failed",
+            "description": "Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7362,7 +7432,7 @@
             }
           },
           "500": {
-            "description": "The read of the report failed, and the log says why",
+            "description": "The read of the report failed, and the log says why. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7508,6 +7578,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Nothing answers the DNS client, the task of the query failed or did not take it within 1 second, the query did not answer by its deadline, or the conversion of its reply failed (`dns-client-unavailable`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
@@ -7617,6 +7697,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7928,7 +8018,7 @@
             }
           },
           "500": {
-            "description": "Reading the store failed",
+            "description": "Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8094,7 +8184,7 @@
             }
           },
           "500": {
-            "description": "The read of the log failed. The detail names the task, and the log says why",
+            "description": "The read of the log failed. The detail names the task, and the log says why. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8219,7 +8309,7 @@
             }
           },
           "500": {
-            "description": "Asked for the text, and reading the generation failed",
+            "description": "Asked for the text, and reading the generation failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8392,7 +8482,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8577,7 +8667,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8763,7 +8853,7 @@
             }
           },
           "500": {
-            "description": "Reading the ledger failed, or reading the credential failed",
+            "description": "Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8924,6 +9014,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "`secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `out-of-time`: the change waited 20 seconds for its turn, and nothing changed. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
@@ -9000,6 +9100,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9156,6 +9266,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
@@ -9277,6 +9397,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
@@ -9356,6 +9486,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9497,6 +9637,16 @@
           },
           "429": {
             "description": "`busy`: another make runs. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9824,7 +9974,7 @@
             }
           },
           "500": {
-            "description": "Reading the query log failed",
+            "description": "Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9964,7 +10114,7 @@
             }
           },
           "500": {
-            "description": "Reading the query log failed",
+            "description": "Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10106,7 +10256,7 @@
             }
           },
           "500": {
-            "description": "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false",
+            "description": "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10256,7 +10406,7 @@
             }
           },
           "500": {
-            "description": "A file does not match its record, or the kept configurations could not be listed (`storage`)",
+            "description": "A file does not match its record, or the kept configurations could not be listed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10418,7 +10568,7 @@
             }
           },
           "500": {
-            "description": "A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`)",
+            "description": "A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10601,7 +10751,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10696,6 +10846,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10855,6 +11015,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "`secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets, or the audit takes no row. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
@@ -10938,6 +11108,16 @@
           },
           "429": {
             "description": "Another change of a secret is running, also one of the node. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11066,7 +11246,7 @@
             }
           },
           "500": {
-            "description": "Asked for the text, and reading the generation failed",
+            "description": "Asked for the text, and reading the generation failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11230,7 +11410,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11407,7 +11587,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11593,7 +11773,7 @@
             }
           },
           "500": {
-            "description": "Reading the ledger failed, or reading the credential failed",
+            "description": "Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11727,7 +11907,7 @@
             }
           },
           "500": {
-            "description": "Reading the store failed",
+            "description": "Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12019,7 +12199,7 @@
             }
           },
           "500": {
-            "description": "Ending the session failed",
+            "description": "Ending the session failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12140,7 +12320,7 @@
             }
           },
           "500": {
-            "description": "Reading the store failed",
+            "description": "Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12264,7 +12444,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12913,7 +13093,7 @@
             }
           },
           "500": {
-            "description": "Reading the query log failed",
+            "description": "Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13045,7 +13225,7 @@
             }
           },
           "500": {
-            "description": "Reading the query log failed",
+            "description": "Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13198,7 +13378,7 @@
             }
           },
           "500": {
-            "description": "Reading the query log failed",
+            "description": "Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13340,7 +13520,7 @@
             }
           },
           "500": {
-            "description": "Reading the query log failed",
+            "description": "Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13460,6 +13640,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Nothing answers this route, or the read outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
@@ -13532,7 +13722,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13682,7 +13872,7 @@
             }
           },
           "500": {
-            "description": "Reading the account or writing the token failed, or the stored password of the account is damaged",
+            "description": "Reading the account or writing the token failed, or the stored password of the account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13811,7 +14001,7 @@
             }
           },
           "500": {
-            "description": "Reading or writing the store failed",
+            "description": "Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13894,6 +14084,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14043,6 +14243,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "`tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
@@ -14167,6 +14377,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "`tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
@@ -14283,7 +14503,7 @@
             }
           },
           "500": {
-            "description": "The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed",
+            "description": "The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14467,7 +14687,7 @@
             }
           },
           "500": {
-            "description": "The change ended with no answer, or reading the credential failed",
+            "description": "The change ended with no answer, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14651,7 +14871,7 @@
             }
           },
           "500": {
-            "description": "The read ended with no answer, or reading the credential failed",
+            "description": "The read ended with no answer, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14748,6 +14968,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14927,7 +15157,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15059,6 +15289,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15229,7 +15469,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted",
+            "description": "Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15435,7 +15675,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15617,6 +15857,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15825,7 +16075,7 @@
             }
           },
           "500": {
-            "description": "Reading the ledger failed, or reading the credential failed",
+            "description": "Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15991,7 +16241,7 @@
             }
           },
           "500": {
-            "description": "Recording the checkpoint failed, reading the credential failed, or an earlier write of a signed or held zone is not at its end (`storage`). No key keeps the refusal for an earlier write. The server tries the end of that write again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem gives the reason. An account that has rights on some zones alone gets a general text, and the log of the server has the reason",
+            "description": "Recording the checkpoint failed, reading the credential failed, or an earlier write of a signed or held zone is not at its end (`storage`). No key keeps the refusal for an earlier write. The server tries the end of that write again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem gives the reason. An account that has rights on some zones alone gets a general text, and the log of the server has the reason. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16192,7 +16442,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command",
+            "description": "Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16394,7 +16644,7 @@
             }
           },
           "500": {
-            "description": "Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record",
+            "description": "Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16504,6 +16754,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16667,7 +16927,7 @@
             }
           },
           "500": {
-            "description": "Recording the freeze failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer",
+            "description": "Recording the freeze failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16872,7 +17132,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted",
+            "description": "Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17058,6 +17318,16 @@
           },
           "429": {
             "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17292,7 +17562,7 @@
             }
           },
           "500": {
-            "description": "The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`",
+            "description": "The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17520,7 +17790,7 @@
             }
           },
           "500": {
-            "description": "The merge did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`",
+            "description": "The merge did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17714,6 +17984,16 @@
               }
             }
           },
+          "500": {
+            "description": "The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).",
             "content": {
@@ -17852,7 +18132,7 @@
             }
           },
           "500": {
-            "description": "A key gave no DS record, or the read broke (`signing-unread`). The log has the reason",
+            "description": "A key gave no DS record, or the read broke (`signing-unread`). The log has the reason. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18050,7 +18330,7 @@
             }
           },
           "500": {
-            "description": "The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on this path",
+            "description": "The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on this path. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18237,7 +18517,7 @@
             }
           },
           "500": {
-            "description": "The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone",
+            "description": "The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18431,7 +18711,7 @@
             }
           },
           "500": {
-            "description": "Recording the thaw failed, reading the credential failed, or the last change of a signed or held zone, such as a freeze whose write failed, is not at its end (`storage`): the problem says what ends it, and no key keeps this answer. Or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it",
+            "description": "Recording the thaw failed, reading the credential failed, or the last change of a signed or held zone, such as a freeze whose write failed, is not at its end (`storage`): the problem says what ends it, and no key keeps this answer. Or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -114,6 +114,24 @@ fn the_walk_finds_each_wrong_shape_at_its_place() {
     }
 }
 
+/// A session that has to turn a second factor on first hears so, also where its body names a setting of transfers
+/// over TLS. Break: leave these words out of the kept ones, and the person is told to correct the body.
+#[test]
+fn fixed_words_keep_what_to_do_about_a_second_factor() {
+    for setting in [Setting::Field, Setting::Place] {
+        let refused = fixed(crate::auth::factor_rule::needed(), setting);
+        assert_eq!(
+            (refused.status, refused.kind.as_str()),
+            (403, "/problems/enrollment-needed")
+        );
+        assert!(
+            refused.detail.contains("turn a second factor on"),
+            "{}",
+            refused.detail
+        );
+    }
+}
+
 /// The fixed words keep the status, the type, the title and the file, keep a sentence of the walk,
 /// and replace every other detail. A place keeps the keys of the files from the start, an index
 /// after a list alone, and loses the rest. A field keeps its setting. Breaks: the setting kept

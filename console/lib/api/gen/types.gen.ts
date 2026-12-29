@@ -12612,7 +12612,7 @@ export type ReadAccountGroupsErrors = {
      */
     429: Problem;
     /**
-     * Reading the store failed, or one group does not read in this build. Such a group can still be deleted by its identifier, which the answer names
+     * Reading the store failed, or one group does not read in this build. Such a group can still be deleted by its identifier, which the answer names. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -12683,7 +12683,7 @@ export type CreateAccountGroupErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -12751,7 +12751,7 @@ export type DeleteAccountGroupErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -12831,7 +12831,7 @@ export type PatchAccountGroupErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed, or the group does not read in this build
+     * Reading or writing the store failed, or the group does not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -12903,7 +12903,7 @@ export type RemoveGroupMemberErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -12987,7 +12987,7 @@ export type AddGroupMemberErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13071,7 +13071,7 @@ export type SetGroupRightsErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed, or the rights that are there do not read in this build
+     * Reading or writing the store failed, or the rights that are there do not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13116,7 +13116,7 @@ export type ReadAccountsErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13187,7 +13187,7 @@ export type CreateAccountErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13242,7 +13242,7 @@ export type AccountHistoryErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13314,7 +13314,7 @@ export type DeleteAccountErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13394,7 +13394,7 @@ export type PatchAccountErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13470,7 +13470,7 @@ export type SetPasswordErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13549,7 +13549,7 @@ export type RenewRecoveryCodesErrors = {
      */
     429: Problem;
     /**
-     * Reading the account or writing the codes failed, and the old codes stay. Or: the stored password of the account is damaged
+     * Reading the account or writing the codes failed, and the old codes stay. Or: the stored password of the account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13603,7 +13603,7 @@ export type ReadAccountRightsErrors = {
      */
     429: Problem;
     /**
-     * Reading the store failed, or a role or a right of the account or of one of its groups does not read in this build
+     * Reading the store failed, or a role or a right of the account or of one of its groups does not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13687,7 +13687,7 @@ export type SetAccountRightsErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed, or the rights that are there do not read in this build
+     * Reading or writing the store failed, or the rights that are there do not read in this build. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13760,7 +13760,7 @@ export type EndAccountSessionsErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13843,7 +13843,7 @@ export type CreateAccountTokenErrors = {
      */
     429: Problem;
     /**
-     * Reading the account or writing the token failed, or the stored password of your account is damaged
+     * Reading the account or writing the token failed, or the stored password of your account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -13926,7 +13926,7 @@ export type TakeFactorErrors = {
      */
     429: Problem;
     /**
-     * Reading the account or the write failed, and the second factor stays. Or: the stored password of your account is damaged
+     * Reading the account or the write failed, and the second factor stays. Or: the stored password of your account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14005,7 +14005,7 @@ export type BeginFactorErrors = {
      */
     429: Problem;
     /**
-     * Reading the account or writing the seed failed, and nothing changed. Or: the stored password of the account is damaged
+     * Reading the account or writing the seed failed, and nothing changed. Or: the stored password of the account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14081,7 +14081,7 @@ export type ConfirmFactorErrors = {
      */
     429: Problem;
     /**
-     * Reading the account or the write failed, and no second factor is on
+     * Reading the account or the write failed, and no second factor is on. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14164,7 +14164,7 @@ export type AuditErrors = {
      */
     429: Problem;
     /**
-     * Reading the audit failed (`storage`)
+     * Reading the audit failed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14222,7 +14222,7 @@ export type EntryErrors = {
      */
     429: Problem;
     /**
-     * Reading the audit failed (`storage`)
+     * Reading the audit failed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14273,7 +14273,7 @@ export type ReadBlockingErrors = {
      */
     429: Problem;
     /**
-     * Asked for the text, and reading the generation failed
+     * Asked for the text, and reading the generation failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14355,7 +14355,7 @@ export type PatchBlockingErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14433,7 +14433,7 @@ export type ReplaceBlockingErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14478,7 +14478,7 @@ export type ReadCatalogErrors = {
      */
     429: Problem;
     /**
-     * Reading the store failed
+     * Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14560,7 +14560,7 @@ export type CheckBlockingErrors = {
      */
     429: Problem;
     /**
-     * Reading the ledger failed, or reading the credential failed
+     * Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14609,6 +14609,10 @@ export type ExportEntriesErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -14689,7 +14693,7 @@ export type ImportEntriesErrors = {
      */
     429: Problem;
     /**
-     * `blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
+     * `blocking.toml` of the revision that runs could not be read, or a thread of the import before the write did not end: nothing was submitted (`storage`, `internal`). Or the thread of the write, or of the record of a refusal, did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14752,7 +14756,7 @@ export type RefreshAllErrors = {
      */
     429: Problem;
     /**
-     * A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did
+     * A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -14828,6 +14832,10 @@ export type SearchErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * Nothing answers searches, the search failed, or it did not answer in time (`search-unavailable`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
@@ -14868,6 +14876,10 @@ export type BlockingSourcesErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * Nothing keeps the lists current, so there is nothing to report. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -14934,7 +14946,7 @@ export type AcceptBlocklistSourceErrors = {
      */
     429: Problem;
     /**
-     * The pass ended without an answer
+     * The pass ended without an answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15022,7 +15034,7 @@ export type DeleteListFileErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command in `command`, its outcome is not known: send it again with the same key, or look for the command in `GET /api/revisions`
+     * Recording the change failed, the files of the revision could not be listed, or a task of the delete did not end. Where the answer names the command in `command`, its outcome is not known: send it again with the same key, or look for the command in `GET /api/revisions`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15080,7 +15092,7 @@ export type ReadListFileErrors = {
      */
     429: Problem;
     /**
-     * The file of the running revision does not read as its record says (`storage`), or the read did not end (`internal`)
+     * The file of the running revision does not read as its record says (`storage`), or the read did not end (`internal`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15179,7 +15191,7 @@ export type UploadErrors = {
      */
     429: Problem;
     /**
-     * The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`
+     * The files of the revision could not be listed, or a thread of the upload before the write did not end, and nothing was submitted. Or the thread of the write or of the record of a refusal did not end: the answer names the command in `command`, whose outcome is not known, so send it again with the same key, or look for the command in `GET /api/revisions`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15249,7 +15261,7 @@ export type RefreshBlocklistSourceErrors = {
      */
     429: Problem;
     /**
-     * The pass ended without an answer
+     * The pass ended without an answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15297,6 +15309,10 @@ export type BlockingStateErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -15357,6 +15373,10 @@ export type SetBlockingStateErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -15419,6 +15439,10 @@ export type BrowseErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * Nothing answers cache requests, or the browse outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
@@ -15479,7 +15503,7 @@ export type FlushErrors = {
      */
     429: Problem;
     /**
-     * The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again
+     * The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15544,6 +15568,10 @@ export type FindErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * Nothing answers cache requests, or the search outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
@@ -15591,7 +15619,7 @@ export type ClientsErrors = {
      */
     429: Problem;
     /**
-     * Reading `clients.toml` of the running revision failed, for either answer
+     * Reading `clients.toml` of the running revision failed, for either answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15673,7 +15701,7 @@ export type PatchClientsErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15751,7 +15779,7 @@ export type ReplaceClientsErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15833,7 +15861,7 @@ export type CheckClientsErrors = {
      */
     429: Problem;
     /**
-     * Reading the ledger failed, or reading the credential failed
+     * Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15886,7 +15914,7 @@ export type DebugReportErrors = {
      */
     429: Problem;
     /**
-     * The read of the report failed, and the log says why
+     * The read of the report failed, and the log says why. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -15956,6 +15984,10 @@ export type AskServerErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * Nothing answers the DNS client, the task of the query failed or did not take it within 1 second, the query did not answer by its deadline, or the conversion of its reply failed (`dns-client-unavailable`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
@@ -15996,6 +16028,10 @@ export type ReadForwarderCatalogErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -16075,7 +16111,7 @@ export type ReadErrors = {
      */
     429: Problem;
     /**
-     * Reading the store failed
+     * Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -16159,7 +16195,7 @@ export type LogsErrors = {
      */
     429: Problem;
     /**
-     * The read of the log failed. The detail names the task, and the log says why
+     * The read of the log failed. The detail names the task, and the log says why. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -16214,7 +16250,7 @@ export type ReadNodeErrors = {
      */
     429: Problem;
     /**
-     * Asked for the text, and reading the generation failed
+     * Asked for the text, and reading the generation failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -16300,7 +16336,7 @@ export type PatchNodeErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -16382,7 +16418,7 @@ export type ReplaceNodeErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -16464,7 +16500,7 @@ export type CheckNodeErrors = {
      */
     429: Problem;
     /**
-     * Reading the ledger failed, or reading the credential failed
+     * Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -16538,6 +16574,10 @@ export type ChangeNodePkcs12Errors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * `secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `out-of-time`: the change waited 20 seconds for its turn, and nothing changed. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
@@ -16578,6 +16618,10 @@ export type ReadNodeSecretsErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -16640,6 +16684,10 @@ export type ClearNodeSecretErrors = {
      * Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
@@ -16710,6 +16758,10 @@ export type WriteNodeSecretErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
@@ -16754,6 +16806,10 @@ export type ReadTransferIdentityErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * `transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle and this read could not settle it, or the open did not end within 5 seconds, with `Retry-After: 5`. The read names no pin while a change is not settled. `unavailable`: nothing answers the route. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -16818,6 +16874,10 @@ export type MakeTransferIdentityErrors = {
      * `busy`: another make runs. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
@@ -16985,7 +17045,7 @@ export type QueriesErrors = {
      */
     429: Problem;
     /**
-     * Reading the query log failed
+     * Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17048,7 +17108,7 @@ export type RedactErrors = {
      */
     429: Problem;
     /**
-     * Reading the query log failed
+     * Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17107,7 +17167,7 @@ export type RevisionsErrors = {
      */
     429: Problem;
     /**
-     * Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false
+     * Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17171,7 +17231,7 @@ export type ChangesErrors = {
      */
     429: Problem;
     /**
-     * A file does not match its record, or the kept configurations could not be listed (`storage`)
+     * A file does not match its record, or the kept configurations could not be listed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17239,7 +17299,7 @@ export type DifferenceErrors = {
      */
     429: Problem;
     /**
-     * A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`)
+     * A file does not match its record, the record of the running revision does not read, or the kept configurations could not be listed (`storage`). Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17323,7 +17383,7 @@ export type RollbackErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17367,6 +17427,10 @@ export type ReadSecretsErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * Nothing answers the routes of the secrets, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -17417,6 +17481,10 @@ export type ClearSecretErrors = {
      * Another change of a secret is running, also one of the node. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets, or the audit takes no row. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
@@ -17487,6 +17555,10 @@ export type WriteSecretErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets, or the audit takes no row. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
@@ -17538,7 +17610,7 @@ export type ReadServerErrors = {
      */
     429: Problem;
     /**
-     * Asked for the text, and reading the generation failed
+     * Asked for the text, and reading the generation failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17620,7 +17692,7 @@ export type PatchServerErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17698,7 +17770,7 @@ export type ReplaceServerErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17780,7 +17852,7 @@ export type CheckServerErrors = {
      */
     429: Problem;
     /**
-     * Reading the ledger failed, or reading the credential failed
+     * Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17843,7 +17915,7 @@ export type LogOutErrors = {
      */
     429: Problem;
     /**
-     * Ending the session failed
+     * Ending the session failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -17890,7 +17962,7 @@ export type ReadSessionErrors = {
      */
     429: Problem;
     /**
-     * Reading the store failed
+     * Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18001,7 +18073,7 @@ export type ReadSessionsErrors = {
      */
     429: Problem;
     /**
-     * Reading the store failed
+     * Reading the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18069,7 +18141,7 @@ export type EndSessionErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18352,7 +18424,7 @@ export type HourlyErrors = {
      */
     429: Problem;
     /**
-     * Reading the query log failed
+     * Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18412,7 +18484,7 @@ export type LatencyErrors = {
      */
     429: Problem;
     /**
-     * Reading the query log failed
+     * Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18481,7 +18553,7 @@ export type TopErrors = {
      */
     429: Problem;
     /**
-     * Reading the query log failed
+     * Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18545,7 +18617,7 @@ export type TopBlockedErrors = {
      */
     429: Problem;
     /**
-     * Reading the query log failed
+     * Reading the query log failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18594,6 +18666,10 @@ export type UpstreamsErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * Nothing answers this route, or the read outlasted the wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
@@ -18631,7 +18707,7 @@ export type ListTokensErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18701,7 +18777,7 @@ export type CreateTokenErrors = {
      */
     429: Problem;
     /**
-     * Reading the account or writing the token failed, or the stored password of the account is damaged
+     * Reading the account or writing the token failed, or the stored password of the account is damaged. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18769,7 +18845,7 @@ export type RevokeTokenErrors = {
      */
     429: Problem;
     /**
-     * Reading or writing the store failed
+     * Reading or writing the store failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18813,6 +18889,10 @@ export type ReadTsigKeysErrors = {
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * `unavailable`: nothing answers the routes of the keys, the server is stopping, or the list did not come within its wait. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -18878,6 +18958,10 @@ export type AddTsigKeyErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
@@ -18940,6 +19024,10 @@ export type RemoveTsigKeyErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
@@ -18999,7 +19087,7 @@ export type ResumeErrors = {
      */
     429: Problem;
     /**
-     * The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed
+     * The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19078,7 +19166,7 @@ export type DecideSigningOverrideErrors = {
      */
     429: Problem;
     /**
-     * The change ended with no answer, or reading the credential failed
+     * The change ended with no answer, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19153,7 +19241,7 @@ export type CheckSigningOverrideErrors = {
      */
     429: Problem;
     /**
-     * The read ended with no answer, or reading the credential failed
+     * The read ended with no answer, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19197,6 +19285,10 @@ export type ListErrors = {
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -19276,7 +19368,7 @@ export type CreateErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19360,7 +19452,7 @@ export type DeleteErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted
+     * Recording the change failed, reading the credential failed, or the files of the zone could not be listed, in which case nothing was submitted. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19413,6 +19505,10 @@ export type OneErrors = {
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -19507,7 +19603,7 @@ export type PatchErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19589,6 +19685,10 @@ export type ReleaseErrors = {
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release waited 20 seconds for its turn (`out-of-time`): nothing changed, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -19683,7 +19783,7 @@ export type CheckZoneErrors = {
      */
     429: Problem;
     /**
-     * Reading the ledger failed, or reading the credential failed
+     * Reading the ledger failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19763,7 +19863,7 @@ export type CheckpointErrors = {
      */
     429: Problem;
     /**
-     * Recording the checkpoint failed, reading the credential failed, or an earlier write of a signed or held zone is not at its end (`storage`). No key keeps the refusal for an earlier write. The server tries the end of that write again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem gives the reason. An account that has rights on some zones alone gets a general text, and the log of the server has the reason
+     * Recording the checkpoint failed, reading the credential failed, or an earlier write of a signed or held zone is not at its end (`storage`). No key keeps the refusal for an earlier write. The server tries the end of that write again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem gives the reason. An account that has rights on some zones alone gets a general text, and the log of the server has the reason. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19854,7 +19954,7 @@ export type ConvertErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command
+     * Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -19945,7 +20045,7 @@ export type CheckErrors = {
      */
     429: Problem;
     /**
-     * Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record
+     * Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -20002,6 +20102,10 @@ export type ExportErrors = {
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
+    /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
     /**
      * The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
@@ -20079,7 +20183,7 @@ export type FreezeErrors = {
      */
     429: Problem;
     /**
-     * Recording the freeze failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer
+     * Recording the freeze failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -20178,7 +20282,7 @@ export type ImportErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted
+     * Recording the change failed, reading the credential failed, or the record of the running revision does not say which files the zone holds, in which case nothing was submitted. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -20266,6 +20370,10 @@ export type RecordsErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
@@ -20350,7 +20458,7 @@ export type ChangeErrors = {
      */
     429: RecordProblem;
     /**
-     * The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`
+     * The change did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: RecordProblem;
     /**
@@ -20444,7 +20552,7 @@ export type MergeErrors = {
      */
     429: RecordProblem;
     /**
-     * The merge did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`
+     * The merge did not land, or its outcome is not known: `not-in-journal`, `unknown`, `append-refused` and `unreplayable`, kept under the key. Or a defect of this server, kept nowhere: `row-unread`, `key-collision`, `start-refused` or `internal`. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: RecordProblem;
     /**
@@ -20527,6 +20635,10 @@ export type RefreshErrors = {
      */
     429: Problem;
     /**
+     * The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
+     */
+    500: Problem;
+    /**
      * The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`).
      */
     503: Problem;
@@ -20577,7 +20689,7 @@ export type ShowErrors = {
      */
     429: Problem;
     /**
-     * A key gave no DS record, or the read broke (`signing-unread`). The log has the reason
+     * A key gave no DS record, or the read broke (`signing-unread`). The log has the reason. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -20661,7 +20773,7 @@ export type TurnSigningOnErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on this path
+     * The store of the state failed, or reading the credential failed. After a failed store it is not known if the change came, so read `GET` on this path. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -20746,7 +20858,7 @@ export type ImportSigningKeyErrors = {
      */
     429: Problem;
     /**
-     * The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone
+     * The store of the state failed. It is not known if the change came, so read `GET` on the signing of the zone. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -20833,7 +20945,7 @@ export type ThawErrors = {
      */
     429: Problem;
     /**
-     * Recording the thaw failed, reading the credential failed, or the last change of a signed or held zone, such as a freeze whose write failed, is not at its end (`storage`): the problem says what ends it, and no key keeps this answer. Or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it
+     * Recording the thaw failed, reading the credential failed, or the last change of a signed or held zone, such as a freeze whose write failed, is not at its end (`storage`): the problem says what ends it, and no key keeps this answer. Or the revision of the thaw runs and its journal did not take the thaw (`thaw-unfinished`): the zone does not serve until the next start writes it. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**

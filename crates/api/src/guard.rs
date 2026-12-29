@@ -1986,6 +1986,10 @@ pub(crate) const ACCOUNTS_BUSY: &str =
 /// The reason of the 403 of each row that is closed to a session that has to turn a second factor on first.
 const TO_ENROLL: &str = "A session that has to turn a second factor on first (`enrollment-needed`)";
 
+/// The reason of the 500 of each row that asks for a caller.
+const UNREAD: &str = "The server cannot read what the account of the caller can do. Or it asks the account for a second \
+     factor and cannot read whether it has one (`storage`)";
+
 /// What each answer of the guard adds to its description.
 const BEFORE_THE_BODY: &str = "the guard answers that before it reads the body, so it comes before any 400 or 415 of the \
      body";
@@ -2078,6 +2082,7 @@ impl utoipa::Modify for TheGuardAnswers {
             }
             // The proof of the caller reads the store within the budget of the request.
             add(&mut operation.responses, "503", ACCOUNTS_BUSY);
+            add(&mut operation.responses, "500", UNREAD);
             // The switch of blocking runs with no row too.
             if matches!(route.ledger, Ledger::Acts(action) if action != ActAction::BlockingOff) {
                 add(
