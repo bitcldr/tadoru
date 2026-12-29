@@ -226,7 +226,7 @@ pub(super) async fn patch_sign_in_settings(
     headers: HeaderMap,
     client: crate::guard::Client,
     showing: Showing,
-    body: axum::body::Bytes,
+    crate::guard::SecretBytes(body): crate::guard::SecretBytes,
 ) -> Response {
     let caller = match auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await {
         Ok(caller) => caller,
