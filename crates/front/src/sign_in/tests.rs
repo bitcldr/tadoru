@@ -718,6 +718,35 @@ async fn a_caller_that_goes_away_leaves_its_place() {
     }
 }
 
+/// An ask of a caller that went away takes none of the sixteen places, so the ask behind it is taken.
+///
+/// Break: start the ask of a caller that went away.
+#[tokio::test]
+async fn an_ask_of_a_caller_that_went_away_takes_no_place() {
+    let fake = Fake::start().await;
+    fake.answers.silent.store(true, Ordering::Relaxed);
+    let running = Arc::new(Running::start(&fake));
+    let taken: Vec<_> = (0..15)
+        .map(|_| {
+            let running = Arc::clone(&running);
+            tokio::spawn(async move { running.login().await })
+        })
+        .collect();
+    asked(&fake, 4).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The two asks go into the queue with no turn of the task between them.
+    tokio::select! {
+        biased;
+        _ = running.login() => panic!("the fake never answers"),
+        () = std::future::ready(()) => {}
+    }
+    let last = tokio::time::timeout(Duration::from_millis(500), running.login()).await;
+    assert!(last.is_err(), "refused at once: {last:?}");
+    for login in taken {
+        login.abort();
+    }
+}
+
 /// Sixteen asks are taken at most. One more is answered at once.
 ///
 /// Break: take every ask and let it wait for a place.
