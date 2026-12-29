@@ -339,6 +339,10 @@ fn a_server_of_the_parent_is_known_at_one_of_its_addresses() {
     rows.push(("no referral", &none, vec![], Naming::Open));
     let other = [both[0].clone(), says(101, Delegated::Unknown)];
     rows.push(("an answer with no referral", &other, vec![], Naming::Open));
+    let denies = [both[0].clone(), says(101, Delegated::Denied)];
+    rows.push(("a denial", &denies, vec![], Naming::Open));
+    let denied = [says(100, Delegated::Denied), says(101, Delegated::Denied)];
+    rows.push(("a denial of each", &denied, vec![], Naming::Open));
     // It said something, and nothing about the DS or the servers of the zone.
     let spoke = [
         both[0].clone(),

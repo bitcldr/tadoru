@@ -52,7 +52,9 @@ pub(crate) enum Naming {
 
 /// What `replies`, all replies of one look at the servers of `parent`, say about their own list.
 pub(crate) fn naming(parent: &ParentServers, replies: &[ParentReply]) -> Naming {
-    let refers = |reply: &ParentReply| reply.delegated != Delegated::Unknown;
+    // A denial names no server, as an answer that nobody can read.
+    let refers =
+        |reply: &ParentReply| !matches!(reply.delegated, Delegated::Denied | Delegated::Unknown);
     if !replies.iter().any(refers) {
         return Naming::Open;
     }

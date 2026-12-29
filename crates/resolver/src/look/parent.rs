@@ -4,19 +4,20 @@
 //! silence, so it never reads as "no DS set".
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use dns_proto::{Class, Ds, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
-use tadoru_core::{Fault, RecordSet, Unsigned, Validation};
+use tadoru_core::{Evidence, Fault, RecordSet, Unsigned, Validation};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
 use super::{AT_ONCE, Below, Descent, LookBudget, NoReply, ParentServers, Wire, below};
 use crate::chain::Chain;
 use crate::chase::{Chase, Chased, DecidedBy, Speaker, Trust, Validator, Verdict};
+use crate::denial::{self, Claim};
 use crate::iterate::Iteration;
 use crate::keys::ZoneKeys;
 use crate::serial_time::SerialTime;
@@ -63,7 +64,10 @@ pub enum Delegated {
     },
     /// The address answers for the zone itself, so it sends no client to a delegation.
     ServesZone,
-    /// Neither, so the list of the servers of the zone is not whole.
+    /// The address says that no zone starts at the name, and the records that the parent signed show no NS
+    /// set there: the name does not exist, or it is no cut.
+    Denied,
+    /// None of these, so the list of the servers of the zone is not whole.
     Unknown,
 }
 
@@ -235,6 +239,8 @@ impl Iteration {
         let mut left = addresses.into_iter();
         let mut asking = JoinSet::new();
         let mut delivery = Delivery::Whole;
+        // The addresses whose answer to the DS question proves that no NS set is at the apex.
+        let mut no_cut = BTreeSet::new();
         loop {
             // The number bounds the questions in flight, not the replies that wait to be judged.
             while asking.len() < AT_ONCE
@@ -259,7 +265,11 @@ impl Iteration {
                 reply.has_spoken = has_spoken(&message);
                 reply.ds = match message {
                     Ok(message) if plain(&message, apex) => {
-                        judge.judge(&message, &mut reply.ttl).await
+                        let (answer, is_no_cut) = judge.judge(&message, &mut reply.ttl).await;
+                        if is_no_cut {
+                            no_cut.insert(address);
+                        }
+                        answer
                     }
                     // It answers for no zone here, so no resolver gets a DS set there.
                     Ok(message) if matches!(message.rcode(), Rcode::REFUSED | Rcode::NOTAUTH) => {
@@ -273,7 +283,8 @@ impl Iteration {
             reply.all_asked &= is_in_full(&message);
             reply.has_spoken |= has_spoken(&message);
             if let Ok(message) = message {
-                judge.delegation(&message, reply).await;
+                let is_no_cut = no_cut.contains(&address);
+                judge.delegation(&message, is_no_cut, reply).await;
             }
             if let Some(reply) = open.remove(&address)
                 && !deliver(&replies, reply, wire.deadline).await
@@ -296,8 +307,14 @@ impl Iteration {
 }
 
 impl Judge {
-    /// Take what `ns`, the reply to the NS question, says about the delegation.
-    async fn delegation(&mut self, ns: &Message<'static>, reply: &mut ParentReply) {
+    /// Take what `ns`, the reply to the NS question, says about the delegation. `is_no_cut` says that the
+    /// same address proved that no NS set is there.
+    async fn delegation(
+        &mut self,
+        ns: &Message<'static>,
+        is_no_cut: bool,
+        reply: &mut ParentReply,
+    ) {
         match below(ns, reply.address, &self.apex, &self.parent) {
             Below::Cut(cut) if !cut.held_by.is_empty() => reply.delegated = Delegated::ServesZone,
             Below::Cut(cut) => {
@@ -309,16 +326,18 @@ impl Judge {
                     names: cut.servers,
                 };
                 if let Some(referred) = referred(ns, &self.apex) {
-                    let judged = self.judge(&referred, &mut reply.ttl).await;
+                    let (judged, _) = self.judge(&referred, &mut reply.ttl).await;
                     reply.referred = Some(judged);
                 }
             }
+            Below::Same if is_no_cut => reply.delegated = Delegated::Denied,
             Below::Same | Below::Unclear => {}
         }
     }
 
-    /// The verdict on `message`, a reply about the DS set of the apex, as this look takes it.
-    async fn judge(&mut self, message: &Message<'static>, ttl: &mut DsTtl) -> DsAnswer {
+    /// The verdict on `message`, a reply about the DS set of the apex, as this look takes it, and whether
+    /// its proof also shows that no NS set is at the apex.
+    async fn judge(&mut self, message: &Message<'static>, ttl: &mut DsTtl) -> (DsAnswer, bool) {
         // The validation reads the filtered message. An absence reads the one from the network.
         let empty = message.answers.is_empty();
         let message = exact(message, &self.apex);
@@ -327,7 +346,7 @@ impl Judge {
             .as_ref()
             .is_some_and(|ds| ds.count() > MOST_DS + JUDGED_PAST_MOST)
         {
-            return DsAnswer::Unjudged;
+            return (DsAnswer::Unjudged, false);
         }
         let question = Question {
             name: self.apex.clone(),
@@ -338,7 +357,7 @@ impl Judge {
             .with_decider()
             .with_budget(CryptoBudget::default());
         let Some(concluded) = self.drive(chase).await else {
-            return DsAnswer::Unjudged;
+            return (DsAnswer::Unjudged, false);
         };
         let answer = self.read(&concluded.verdict, ds.as_ref(), &message, empty);
         let too_many_keys = concluded
@@ -346,7 +365,7 @@ impl Judge {
             .as_ref()
             .is_some_and(|keys| keys.set().count() > MOST_KEYS);
         if too_many_keys && !matches!(answer, DsAnswer::AbsentUnsigned) {
-            return DsAnswer::Unjudged;
+            return (DsAnswer::Unjudged, false);
         }
         if matches!(answer, DsAnswer::Names(_) | DsAnswer::TooMany)
             && let Some(ds) = ds
@@ -359,7 +378,8 @@ impl Judge {
                 None => None,
             });
         }
-        answer
+        let is_no_cut = answer == DsAnswer::Absent && shows_no_ns(&concluded.verdict, &self.apex);
+        (answer, is_no_cut)
     }
 
     /// Run `chase` to its verdict, with each question of the chain asked at the servers of the
@@ -481,6 +501,31 @@ impl Judge {
             _ => DsAnswer::Silent,
         }
     }
+}
+
+/// Whether the records that proved `verdict`, a denial of the DS set of `apex`, also prove that no NS set is
+/// there. The signatures of these records are checked already. A proof with an opt-out span is not Secure,
+/// and a delegation can be in such a span.
+fn shows_no_ns(verdict: &Verdict, apex: &Name<'static>) -> bool {
+    let [judged] = verdict.sets.as_slice() else {
+        return false;
+    };
+    let Some(proof) = judged.spans.as_ref() else {
+        return false;
+    };
+    let Some(evidence) = Evidence::new(proof.sets.clone(), Vec::new()) else {
+        return false;
+    };
+    let no_ns = Claim::NoData {
+        name: apex,
+        qtype: RecordType::NS,
+    };
+    judged.validation == Validation::Secure
+        && [Claim::NoName { name: apex }, no_ns]
+            .into_iter()
+            .any(|claim| {
+                denial::plan_in(&proof.apex, claim, &evidence, &mut CryptoBudget::default()).is_ok()
+            })
 }
 
 /// The largest original TTL that signs `ds` with `keys` at `time`, checked on the blocking pool. `None`

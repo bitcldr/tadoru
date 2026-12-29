@@ -74,8 +74,19 @@ impl Chain {
 
     /// The signed SOA of `zone` and the signed NSEC that shows no DS set at `owner`.
     fn no_ds(&self, zone: &Signed, owner: &str, next: &str) -> Vec<Record<'static>> {
+        self.denied(zone, owner, next, &[RecordType::NS])
+    }
+
+    /// The signed SOA of `zone` and the signed NSEC of `owner`, which holds `types`.
+    fn denied(
+        &self,
+        zone: &Signed,
+        owner: &str,
+        next: &str,
+        types: &[RecordType],
+    ) -> Vec<Record<'static>> {
         let apex = zone.apex.to_string();
-        let types = [RecordType::NS, RecordType::NSEC, RecordType::RRSIG];
+        let types = [types, &[RecordType::NSEC, RecordType::RRSIG]].concat();
         let nsec = record(
             owner,
             RData::Nsec(Nsec {
@@ -553,6 +564,135 @@ async fn an_opt_out_span_of_the_parent_says_absent() {
         parent.denials.push((APEX, RecordType::DS, proof));
         each_says(&chain, true, parent, &expected).await;
     }
+}
+
+/// An address denies the cut where it says so and the parent signs that no NS set is there: the name does
+/// not exist, it is above another name, or it has other data. A delegation with no DS set, an opt-out span,
+/// and a parent with no signature show no such thing.
+/// Breaks: each absence of a DS set denies the cut. The answer to the NS question alone does. The proof
+/// alone does. The name of an earlier owner with an NS set counts as the cut.
+#[tokio::test]
+async fn only_a_signed_proof_of_no_ns_set_denies_the_cut() {
+    let chain = Chain::new();
+    let nsec = |owner: &str, next: &str, types: &[RecordType]| {
+        chain.denied(&chain.parent, owner, next, types)
+    };
+    let (soa_ns, ns_alone) = ([RecordType::SOA, RecordType::NS], [RecordType::NS]);
+    let whole = nsec("parent.test", "z.parent.test", &soa_ns);
+    // The name before the apex is a delegation of its own. The SOA is in the first proof already.
+    let mut after_a_cut = nsec("b.parent.test", "z.parent.test", &ns_alone);
+    after_a_cut.extend_from_slice(&nsec("parent.test", "b.parent.test", &soa_ns)[2..]);
+    let of_parent = hashed("parent.test");
+    let hash = hashed(APEX);
+    let encloser = nsec3(0, &of_parent, &just_after(&of_parent), &soa_ns);
+    let with = |records: Vec<Record<'static>>| {
+        let mut proof = chain.parent.sign(vec![soa("parent.test")]);
+        for record in records {
+            proof.extend(chain.parent.sign(vec![record]));
+        }
+        proof
+    };
+    let of_name = |types: &[RecordType]| with(vec![nsec3(0, &hash, &just_after(&hash), types)]);
+    let span = |flags| {
+        let (low, high) = ("0".repeat(32), "v".repeat(32));
+        with(vec![encloser.clone(), nsec3(flags, &low, &high, &[])])
+    };
+    let absent = DsAnswer::Absent;
+    let (denied, unknown) = (Delegated::Denied, Delegated::Unknown);
+    for (case, is_gone, proof, ds, expected) in [
+        ("no name", true, whole.clone(), &absent, &denied),
+        ("after a cut", true, after_a_cut, &absent, &denied),
+        (
+            "other data",
+            false,
+            nsec(APEX, "z.parent.test", &[RecordType::A]),
+            &absent,
+            &denied,
+        ),
+        (
+            "above a name",
+            false,
+            nsec("parent.test", "a.child.parent.test", &soa_ns),
+            &absent,
+            &denied,
+        ),
+        (
+            "a cut with no DS",
+            false,
+            nsec(APEX, "z.parent.test", &ns_alone),
+            &absent,
+            &unknown,
+        ),
+        ("no name, hashed", true, span(0), &absent, &denied),
+        (
+            "other data, hashed",
+            false,
+            of_name(&[RecordType::A]),
+            &absent,
+            &denied,
+        ),
+        (
+            "a cut, hashed",
+            false,
+            of_name(&ns_alone),
+            &absent,
+            &unknown,
+        ),
+        ("an opt-out span", false, span(1), &absent, &unknown),
+        (
+            "no proof",
+            true,
+            vec![soa("parent.test")],
+            &DsAnswer::Silent,
+            &unknown,
+        ),
+    ] {
+        let mut parent = chain.parent_server(Vec::new(), Vec::new());
+        // The server knows no delegation of the apex, so it denies the NS set.
+        parent.referrals.clear();
+        for qtype in [RecordType::DS, RecordType::NS] {
+            parent.denials.push((APEX, qtype, proof.clone()));
+            if is_gone {
+                parent.gone.push((APEX, qtype));
+            }
+        }
+        let (all, found) = replies(&chain, true, parent.clone()).await;
+        assert_eq!(all.len(), found.addresses().len(), "{case}");
+        for reply in &all {
+            assert_eq!((&reply.ds, &reply.delegated), (ds, expected), "{case}");
+        }
+        parent.failing.push((APEX, RecordType::NS));
+        let (all, _) = replies(&chain, true, parent).await;
+        for reply in &all {
+            assert_eq!((&reply.ds, &reply.delegated), (ds, &unknown), "{case}");
+        }
+    }
+
+    // With no reply to the NS question, nothing says what the address refers to.
+    let mut mute = chain.parent_server(Vec::new(), Vec::new());
+    mute.gone.push((APEX, RecordType::DS));
+    mute.denials.push((APEX, RecordType::DS, whole.clone()));
+    mute.mute.push((APEX, RecordType::NS));
+    let (all, _) = replies(&chain, true, mute).await;
+    for reply in &all {
+        assert_eq!((&reply.ds, &reply.delegated), (&absent, &unknown));
+    }
+
+    let mut unsigned = chain.parent_server(Vec::new(), Vec::new());
+    unsigned.referrals.clear();
+    let (all, _) = replies(&chain, false, unsigned).await;
+    for reply in &all {
+        let says = (&reply.ds, &reply.delegated);
+        assert_eq!(says, (&DsAnswer::AbsentUnsigned, &unknown));
+    }
+
+    // One server still sends the referral that the signed records do not have.
+    let mut old = chain.parent_server(Vec::new(), Vec::new());
+    old.gone.push((APEX, RecordType::DS));
+    old.denials.push((APEX, RecordType::DS, whole));
+    let (all, _) = replies(&chain, true, old).await;
+    let refers = |reply: &ParentReply| matches!(reply.delegated, Delegated::Referral { .. });
+    assert!(all.iter().all(refers), "{all:?}");
 }
 
 /// Break: take a signature that ended.
