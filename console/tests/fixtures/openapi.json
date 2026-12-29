@@ -81,7 +81,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -184,7 +184,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -328,7 +328,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -470,7 +470,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -655,7 +655,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -817,7 +817,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -981,7 +981,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1143,7 +1143,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1260,7 +1260,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1440,7 +1440,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1534,7 +1534,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1696,7 +1696,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1876,7 +1876,7 @@
             }
           },
           "403": {
-            "description": "Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2058,7 +2058,7 @@
             }
           },
           "403": {
-            "description": "The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2251,7 +2251,7 @@
             }
           },
           "403": {
-            "description": "Another account than the own one, for a caller who is no admin, whether that account is there or not",
+            "description": "Another account than the own one, for a caller who is no admin, whether that account is there or not. A session that has to turn a second factor on first (`enrollment-needed`): the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2388,7 +2388,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2552,7 +2552,7 @@
             }
           },
           "403": {
-            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2706,7 +2706,7 @@
             }
           },
           "403": {
-            "description": "The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3252,7 +3252,7 @@
             }
           },
           "403": {
-            "description": "The account is another one and you have no `admin`, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account is another one and you have no `admin`, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3520,7 +3520,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3650,7 +3650,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3823,7 +3823,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3947,7 +3947,7 @@
             }
           },
           "403": {
-            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4119,7 +4119,7 @@
             }
           },
           "403": {
-            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4269,7 +4269,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4409,7 +4409,7 @@
             }
           },
           "403": {
-            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4560,7 +4560,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4697,7 +4697,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4873,7 +4873,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5024,7 +5024,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5147,7 +5147,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5259,7 +5259,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5405,7 +5405,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5606,7 +5606,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5791,7 +5791,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5942,7 +5942,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6068,7 +6068,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6167,7 +6167,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6338,7 +6338,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6442,7 +6442,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6613,7 +6613,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6775,7 +6775,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6899,7 +6899,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7078,7 +7078,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7270,7 +7270,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7412,7 +7412,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7519,7 +7519,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7686,7 +7686,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7732,7 +7732,7 @@
       "get": {
         "tags": ["health"],
         "summary": "Liveness, and what is running.",
-        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an\naccount without the right `view` on `node`, such as one with the role `limited`. Each other role\ngets the whole report. An account with that right and not with `view` on each section gets the\nreport of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,\n`upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,\n`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `withheld_names` and\n`signing_clock` take `view` on every zone, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the\n`problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
+        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an\naccount without the right `view` on `node`, such as one with the role `limited`, and a session that has to\nturn a second factor on first. Each other role\ngets the whole report. An account with that right and not with `view` on each section gets the\nreport of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,\n`upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,\n`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `withheld_names` and\n`signing_clock` take `view` on every zone, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the\n`problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -7832,6 +7832,16 @@
           },
           "429": {
             "description": "On a TCP door, too many failed attempts with this credential, or too many attempts at once",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "On a TCP door, the server cannot read what the account of the credential can do. Or, on each door: the server asks the account for a second factor and cannot read whether it has one (`storage`)",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7998,7 +8008,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8164,7 +8174,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8279,7 +8289,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8422,7 +8432,7 @@
             }
           },
           "403": {
-            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8597,7 +8607,7 @@
             }
           },
           "403": {
-            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8783,7 +8793,7 @@
             }
           },
           "403": {
-            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8945,7 +8955,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9089,7 +9099,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9197,7 +9207,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9338,7 +9348,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9465,7 +9475,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9576,7 +9586,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9954,7 +9964,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10074,7 +10084,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10236,7 +10246,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10376,7 +10386,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10528,7 +10538,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10683,7 +10693,7 @@
             }
           },
           "403": {
-            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A rollback needs the right on each part that it changes back, and without one it is `not-permitted`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A rollback needs the right on each part that it changes back, and without one it is `not-permitted`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10835,7 +10845,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10946,7 +10956,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11087,7 +11097,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11216,7 +11226,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11350,7 +11360,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11517,7 +11527,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11703,7 +11713,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11824,6 +11834,7 @@
                   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
                   "expires_at": 1789166216,
                   "id": "b470dfe3a6d01b92",
+                  "must_enroll": false,
                   "rights": {
                     "admin": true,
                     "sections": [
@@ -11964,6 +11975,7 @@
                   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
                   "expires_at": 1789166216,
                   "id": "b470dfe3a6d01b92",
+                  "must_enroll": false,
                   "rights": {
                     "admin": true,
                     "sections": [
@@ -12290,7 +12302,7 @@
             }
           },
           "403": {
-            "description": "`account=all` without `admin`",
+            "description": "`account=all` without `admin`. A session that has to turn a second factor on first (`enrollment-needed`): the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12394,7 +12406,7 @@
             }
           },
           "403": {
-            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12735,7 +12747,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12755,7 +12767,7 @@
             }
           },
           "500": {
-            "description": "The file of the running revision could not be read",
+            "description": "The file of the running revision could not be read. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12872,7 +12884,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an administrator, or a session with no forgery token. Or: no `Tadoru-Proof` came (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an administrator, or a session with no forgery token. Or: no `Tadoru-Proof` came (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12942,7 +12954,7 @@
             }
           },
           "500": {
-            "description": "Recording the change failed, or reading the credential failed",
+            "description": "Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13073,7 +13085,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13205,7 +13217,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13358,7 +13370,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13500,7 +13512,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13621,7 +13633,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13703,6 +13715,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session that has to turn a second factor on first (`enrollment-needed`): the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13812,7 +13834,7 @@
             }
           },
           "403": {
-            "description": "No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13951,7 +13973,7 @@
             }
           },
           "403": {
-            "description": "Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14073,7 +14095,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14174,7 +14196,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "`forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14318,7 +14340,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "`forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14453,7 +14475,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14607,7 +14629,7 @@
             }
           },
           "403": {
-            "description": "An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14791,7 +14813,7 @@
             }
           },
           "403": {
-            "description": "An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14957,7 +14979,7 @@
             }
           },
           "403": {
-            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15087,7 +15109,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15268,7 +15290,7 @@
             }
           },
           "403": {
-            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15399,7 +15421,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15585,7 +15607,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15779,7 +15801,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15985,7 +16007,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16171,7 +16193,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16362,7 +16384,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16564,7 +16586,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16723,7 +16745,7 @@
             }
           },
           "403": {
-            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -16857,7 +16879,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17062,7 +17084,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17287,7 +17309,7 @@
             }
           },
           "403": {
-            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17472,7 +17494,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17710,7 +17732,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -17905,7 +17927,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18102,7 +18124,7 @@
             }
           },
           "403": {
-            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18250,7 +18272,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark, in the detail and in `old_ds_ends`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark, in the detail and in `old_ds_ends`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18447,7 +18469,7 @@
             }
           },
           "403": {
-            "description": "The request sends a credential, which this route does not take, also not one of an admin (`forbidden`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The request sends a credential, which this route does not take, also not one of an admin (`forbidden`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -18631,7 +18653,7 @@
             }
           },
           "403": {
-            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23663,6 +23685,10 @@
           "id": {
             "type": "string",
             "description": "The account's immutable identifier, which is what a change to this account\nnames."
+          },
+          "must_enroll": {
+            "type": "boolean",
+            "description": "Whether this server asks the account for a second factor and it has none. The session can then read\nitself, end itself and turn a second factor on, and `rights` is empty. Each other request that needs a caller\nanswers 403 `enrollment-needed`. It is there where `rights` is."
           },
           "recovery_codes_left": {
             "type": "integer",

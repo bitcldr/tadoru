@@ -4147,6 +4147,12 @@ export type Identity = {
      */
     id: string;
     /**
+     * Whether this server asks the account for a second factor and it has none. The session can then read
+     * itself, end itself and turn a second factor on, and `rights` is empty. Each other request that needs a caller
+     * answers 403 `enrollment-needed`. It is there where `rights` is.
+     */
+    must_enroll?: boolean;
+    /**
      * How many recovery codes of the account are not used yet. It is there where `second_factor_since` is.
      */
     recovery_codes_left?: number;
@@ -12604,7 +12610,7 @@ export type ReadAccountGroupsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -12655,7 +12661,7 @@ export type CreateAccountGroupErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -12731,7 +12737,7 @@ export type DeleteAccountGroupErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -12799,7 +12805,7 @@ export type PatchAccountGroupErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -12883,7 +12889,7 @@ export type RemoveGroupMemberErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -12955,7 +12961,7 @@ export type AddGroupMemberErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13039,7 +13045,7 @@ export type SetGroupRightsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13108,7 +13114,7 @@ export type ReadAccountsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -13159,7 +13165,7 @@ export type CreateAccountErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13234,7 +13240,7 @@ export type AccountHistoryErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -13290,7 +13296,7 @@ export type DeleteAccountErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13362,7 +13368,7 @@ export type PatchAccountErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who exists, also where the right went while the request ran, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13442,7 +13448,7 @@ export type SetPasswordErrors = {
      */
     401: Problem;
     /**
-     * Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * Somebody else's password, without the role for it, or a session cookie without its forgery token. Or: the change needs the proof of a person and none came, or an API token asked (`proof-needed`). A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13521,7 +13527,7 @@ export type RenewRecoveryCodesErrors = {
      */
     401: Problem;
     /**
-     * The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account is not your own one, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13591,7 +13597,7 @@ export type ReadAccountRightsErrors = {
      */
     401: Problem;
     /**
-     * Another account than the own one, for a caller who is no admin, whether that account is there or not
+     * Another account than the own one, for a caller who is no admin, whether that account is there or not. A session that has to turn a second factor on first (`enrollment-needed`): the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13655,7 +13661,7 @@ export type SetAccountRightsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to change who can do what, also where the right went while the request ran, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13740,7 +13746,7 @@ export type EndAccountSessionsErrors = {
      */
     401: Problem;
     /**
-     * A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -13811,7 +13817,7 @@ export type CreateAccountTokenErrors = {
      */
     401: Problem;
     /**
-     * The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The caller has no `admin`. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13894,7 +13900,7 @@ export type TakeFactorErrors = {
      */
     401: Problem;
     /**
-     * The account is another one and you have no `admin`, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account is another one and you have no `admin`, with the same words for an id that is not there. Or (`proof-needed`): no `proof`, with `setting` set to `proof`, or an API token asked. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -14156,7 +14162,7 @@ export type AuditErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -14210,7 +14216,7 @@ export type EntryErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -14265,7 +14271,7 @@ export type ReadBlockingErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -14327,7 +14333,7 @@ export type PatchBlockingErrors = {
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -14409,7 +14415,7 @@ export type ReplaceBlockingErrors = {
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -14470,7 +14476,7 @@ export type ReadCatalogErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -14532,7 +14538,7 @@ export type CheckBlockingErrors = {
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -14602,7 +14608,7 @@ export type ExportEntriesErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -14669,7 +14675,7 @@ export type ImportEntriesErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -14736,7 +14742,7 @@ export type RefreshAllErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -14820,7 +14826,7 @@ export type SearchErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -14869,7 +14875,7 @@ export type BlockingSourcesErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -14922,7 +14928,7 @@ export type AcceptBlocklistSourceErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15006,7 +15012,7 @@ export type DeleteListFileErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15076,7 +15082,7 @@ export type ReadListFileErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15163,7 +15169,7 @@ export type UploadErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15237,7 +15243,7 @@ export type RefreshBlocklistSourceErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15302,7 +15308,7 @@ export type BlockingStateErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15350,7 +15356,7 @@ export type SetBlockingStateErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15431,7 +15437,7 @@ export type BrowseErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15479,7 +15485,7 @@ export type FlushErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15560,7 +15566,7 @@ export type FindErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15611,7 +15617,7 @@ export type ClientsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15673,7 +15679,7 @@ export type PatchClientsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15755,7 +15761,7 @@ export type ReplaceClientsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15833,7 +15839,7 @@ export type CheckClientsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15906,7 +15912,7 @@ export type DebugReportErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -15960,7 +15966,7 @@ export type AskServerErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -16021,7 +16027,7 @@ export type ReadForwarderCatalogErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -16070,6 +16076,10 @@ export type HealthErrors = {
      */
     429: Problem;
     /**
+     * On a TCP door, the server cannot read what the account of the credential can do. Or, on each door: the server asks the account for a second factor and cannot read whether it has one (`storage`)
+     */
+    500: Problem;
+    /**
      * On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared
      */
     503: Problem;
@@ -16103,7 +16113,7 @@ export type ReadErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -16187,7 +16197,7 @@ export type LogsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -16238,7 +16248,7 @@ export type ReadNodeErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -16308,7 +16318,7 @@ export type PatchNodeErrors = {
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16394,7 +16404,7 @@ export type ReplaceNodeErrors = {
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16472,7 +16482,7 @@ export type CheckNodeErrors = {
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16546,7 +16556,7 @@ export type ChangeNodePkcs12Errors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16611,7 +16621,7 @@ export type ReadNodeSecretsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -16661,7 +16671,7 @@ export type ClearNodeSecretErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16730,7 +16740,7 @@ export type WriteNodeSecretErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -16795,7 +16805,7 @@ export type ReadTransferIdentityErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -16847,7 +16857,7 @@ export type MakeTransferIdentityErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -17037,7 +17047,7 @@ export type QueriesErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17092,7 +17102,7 @@ export type RedactErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17159,7 +17169,7 @@ export type RevisionsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17219,7 +17229,7 @@ export type ChangesErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17283,7 +17293,7 @@ export type DifferenceErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17359,7 +17369,7 @@ export type RollbackErrors = {
      */
     401: Problem;
     /**
-     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A rollback needs the right on each part that it changes back, and without one it is `not-permitted`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A rollback needs the right on each part that it changes back, and without one it is `not-permitted`. Or: an administrator changed who can log in and sent no `Tadoru-Proof` (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. Who is no administrator gets `not-permitted` for such a change. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -17420,7 +17430,7 @@ export type ReadSecretsErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -17470,7 +17480,7 @@ export type ClearSecretErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -17527,7 +17537,7 @@ export type WriteSecretErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -17598,7 +17608,7 @@ export type ReadServerErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17664,7 +17674,7 @@ export type PatchServerErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17746,7 +17756,7 @@ export type ReplaceServerErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -17824,7 +17834,7 @@ export type CheckServerErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18061,7 +18071,7 @@ export type ReadSessionsErrors = {
      */
     401: Problem;
     /**
-     * `account=all` without `admin`
+     * `account=all` without `admin`. A session that has to turn a second factor on first (`enrollment-needed`): the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -18121,7 +18131,7 @@ export type EndSessionErrors = {
      */
     401: Problem;
     /**
-     * A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18272,7 +18282,7 @@ export type ReadSignInSettingsErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an administrator. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -18280,7 +18290,7 @@ export type ReadSignInSettingsErrors = {
      */
     429: Problem;
     /**
-     * The file of the running revision could not be read
+     * The file of the running revision could not be read. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18338,7 +18348,7 @@ export type PatchSignInSettingsErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an administrator, or a session with no forgery token. Or: no `Tadoru-Proof` came (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an administrator, or a session with no forgery token. Or: no `Tadoru-Proof` came (`proof-needed`, with `setting` set to `proof`). An API token gets the same type with no `setting`, also with a proof. An account that is not allowed to make this change, an API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -18366,7 +18376,7 @@ export type PatchSignInSettingsErrors = {
      */
     429: Problem;
     /**
-     * Recording the change failed, or reading the credential failed
+     * Recording the change failed, or reading the credential failed. Or: The server cannot read what the account of the caller can do. Or it asks the account for a second factor and cannot read whether it has one (`storage`).
      */
     500: Problem;
     /**
@@ -18416,7 +18426,7 @@ export type HourlyErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18476,7 +18486,7 @@ export type LatencyErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18545,7 +18555,7 @@ export type TopErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18609,7 +18619,7 @@ export type TopBlockedErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18658,7 +18668,7 @@ export type UpstreamsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18702,6 +18712,10 @@ export type ListTokensErrors = {
      * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
+    /**
+     * A session that has to turn a second factor on first (`enrollment-needed`): the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
     /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
@@ -18753,7 +18767,7 @@ export type CreateTokenErrors = {
      */
     401: Problem;
     /**
-     * No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No body, or a body with no `proof` (`proof-needed`, with `setting` set to `proof`). Or an API token asked (`proof-needed`), even with the right password. An API token, which is no person (`proof-needed`), or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -18825,7 +18839,7 @@ export type RevokeTokenErrors = {
      */
     401: Problem;
     /**
-     * Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * Somebody else's token, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -18882,7 +18896,7 @@ export type ReadTsigKeysErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -18930,7 +18944,7 @@ export type AddTsigKeyErrors = {
      */
     401: Problem;
     /**
-     * `forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * `forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19000,7 +19014,7 @@ export type RemoveTsigKeyErrors = {
      */
     401: Problem;
     /**
-     * `forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * `forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19067,7 +19081,7 @@ export type ResumeErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -19134,7 +19148,7 @@ export type DecideSigningOverrideErrors = {
      */
     401: Problem;
     /**
-     * An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19209,7 +19223,7 @@ export type CheckSigningOverrideErrors = {
      */
     401: Problem;
     /**
-     * An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19278,7 +19292,7 @@ export type ListErrors = {
      */
     401: Problem;
     /**
-     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19340,7 +19354,7 @@ export type CreateErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`).
      */
     403: Problem;
     /**
@@ -19424,7 +19438,7 @@ export type DeleteErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19494,7 +19508,7 @@ export type OneErrors = {
      */
     401: Problem;
     /**
-     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19567,7 +19581,7 @@ export type PatchErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19654,7 +19668,7 @@ export type ReleaseErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19747,7 +19761,7 @@ export type CheckZoneErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19835,7 +19849,7 @@ export type CheckpointErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -19922,7 +19936,7 @@ export type ConvertErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20013,7 +20027,7 @@ export type CheckErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20087,7 +20101,7 @@ export type ExportErrors = {
      */
     401: Problem;
     /**
-     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20155,7 +20169,7 @@ export type FreezeErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20254,7 +20268,7 @@ export type ImportErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20354,7 +20368,7 @@ export type RecordsErrors = {
      */
     401: Problem;
     /**
-     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20426,7 +20440,7 @@ export type ChangeErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: RecordProblem;
     /**
@@ -20524,7 +20538,7 @@ export type MergeErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: RecordProblem;
     /**
@@ -20603,7 +20617,7 @@ export type RefreshErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20677,7 +20691,7 @@ export type ShowErrors = {
      */
     401: Problem;
     /**
-     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20741,7 +20755,7 @@ export type TurnSigningOnErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark, in the detail and in `old_ds_ends`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), a key file would leave its place or a held name would get a key and the account is not an admin (`forbidden`), the signing of the name ended before and an admin has to answer for the old DS records (`forbidden`, with the first ten ends, the count of the rest and no mark, in the detail and in `old_ds_ends`), or a session cookie came without its forgery token. Nothing of this request changed. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20830,7 +20844,7 @@ export type ImportSigningKeyErrors = {
      */
     401: Problem;
     /**
-     * The request sends a credential, which this route does not take, also not one of an admin (`forbidden`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The request sends a credential, which this route does not take, also not one of an admin (`forbidden`). An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -20913,7 +20927,7 @@ export type ThawErrors = {
      */
     401: Problem;
     /**
-     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Or: A session that has to turn a second factor on first (`enrollment-needed`). Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
