@@ -81,6 +81,10 @@ const STAGES = { published: true, replaced: true, doubled: true } satisfies Reco
 
 const isRole = (role: string): role is keyof typeof STEPS => Object.hasOwn(STEPS, role)
 
+// Whether the console knows each word that says what a choice does.
+export const isKnownChange = ({ role, stage, goal }: Rollover): boolean =>
+  isRole(role) && Object.hasOwn(STAGES, stage) && (goal === undefined || goal === "finish" || goal === "cancel")
+
 // The texts about the parent zone have a second form for a name with no public parent, where a person changes the
 // trust anchors of the resolvers.
 type Said = (key: string, values?: Phrase["values"]) => Phrase
@@ -132,9 +136,15 @@ function tagsOf({ keys }: ZoneSigning, { role }: Rollover): { old: number; new: 
   return outgoing === undefined ? null : { old: outgoing.tag, new: active.tag }
 }
 
+// The tags of the two keys, where a text can tell the keys apart by them.
+export function otherTagsOf(signing: ZoneSigning): { old: number; new: number } | null {
+  const tags = signing.rollover === undefined ? null : tagsOf(signing, signing.rollover)
+  return tags === null || tags.old === tags.new ? null : tags
+}
+
 function headOf(signing: ZoneSigning, rollover: Rollover): Phrase {
-  const tags = tagsOf(signing, rollover)
-  if (tags === null || tags.old === tags.new) return phrase("headNoTags")
+  const tags = otherTagsOf(signing)
+  if (tags === null) return phrase("headNoTags")
   const { goal, seen } = rollover
   if (goal === "finish") return phrase("headFinish", tags)
   if (goal === "cancel") return phrase("headCancel", tags)
@@ -388,9 +398,7 @@ function editsOf(signing: ZoneSigning, rollover: Rollover, edits: Edits, said: S
 // The tag of the key that goes, for a person who looks for its records by hand. Where the key that stays has the
 // same tag, the tag also names the record to keep, so no text gives it.
 function goingTag(signing: ZoneSigning, rollover: Rollover): { tag: number } | null {
-  const tags = tagsOf(signing, rollover)
+  const tags = otherTagsOf(signing)
   const goal = goalOf(rollover)
-  return tags === null || goal === null || tags.old === tags.new
-    ? null
-    : { tag: goal === "finish" ? tags.old : tags.new }
+  return tags === null || goal === null ? null : { tag: goal === "finish" ? tags.old : tags.new }
 }

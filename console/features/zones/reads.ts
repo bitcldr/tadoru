@@ -31,10 +31,13 @@ import {
 } from "../../lib/api/zones.ts"
 import {
   checkOverride,
+  chooseKey,
   type OverrideAsked,
   type OverrideDone,
   type OverrideShown,
   readZoneSigning,
+  type RolloverChoiceAsked,
+  type RolloverSaidRow,
   type RolloverStartAsked,
   type RolloverStartedRow,
   type SigningAsked,
@@ -234,6 +237,31 @@ export function keyChangeStart(id: string, send?: typeof fetch) {
     onSuccess: (
       outcome: SentOutcome<RolloverStartedRow>,
       { settle }: KeyChangeSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      if (outcome.kind === "aborted") return
+      if (settle(outcome) && apply) void apply({ kind: "zone", id })
+    },
+  }
+}
+
+// One choice in a key change, as a send of "Change the key".
+export type KeyChoiceSend = {
+  body: { goal: "finish" | "cancel"; asked: RolloverChoiceAsked }
+  key: string
+  signal?: AbortSignal
+  settle: (outcome: SentOutcome<RolloverSaidRow>) => boolean
+}
+
+export function keyChoiceSend(id: string, send?: typeof fetch) {
+  return {
+    mutationFn: ({ body: { goal, asked }, key, signal }: KeyChoiceSend) =>
+      sendKeyed((guard) => chooseKey(id, goal, asked, guard, send), undefined, key, { signal }),
+    gcTime: 0,
+    onMutate: (_send: KeyChoiceSend, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<RolloverSaidRow>,
+      { settle }: KeyChoiceSend,
       apply: ReturnType<typeof startChange> | undefined,
     ) => {
       if (outcome.kind === "aborted") return

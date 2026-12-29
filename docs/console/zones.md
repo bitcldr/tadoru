@@ -1734,7 +1734,8 @@ cannot change now, a line in the place of the button says why:
 - The zone is turned off or frozen.
 - The DS record of the zone is not ready. Its section says why, for example because its first wait is not over.
 - The zone has an RSA key. This server makes no such key.
-- The server cannot read the key file. Read its log.
+
+If the server cannot read the key file, the tab shows no key and no button. A line at the top says it.
 
 The form says what comes. Click "Change the key" in it, and the server makes a new key beside the old one. Do not
 give the new DS record to the parent zone yet. If a resolver has the old key as a trust anchor, give it the new key
@@ -1749,9 +1750,8 @@ changes" shows, the change started.
 ### The key changes
 
 A signed zone gets a new key in steps, so that no resolver refuses it on the way. While a key changes, the block "The
-key changes" stands above the DS records. Each account that can view the zone sees it. The console has no
-button yet that says which key stays. A [route of the
-API](../server/api.md#post-apizonesidsigningrollovercancel) does that.
+key changes" stands above the DS records. Each account that can view the zone sees it. [Choose which key
+stays](#choose-which-key-stays) says how to go back to the old key.
 
 The first line names the key that comes and the key that goes. Under it stand the steps. "Now:" is before the
 step of now, and "Done:" before each step that the server knows to be done. A step before the present one with no
@@ -1785,6 +1785,25 @@ If the page says that it does not know an edit, do nothing more at the parent zo
 the server first.
 
 The key that signs the records alone changes with no work at the parent zone, so its steps name none.
+
+### Choose which key stays
+
+"Change the key" sets the change to end with the new key. Until the last step, you can choose again under the steps:
+
+- "Go back to the old key" keeps the old key, for example because a server of the zone cannot use the new one. If
+  the parent zone has the new DS record already, do not delete it at once. The steps say when.
+- "Go on to the new key" is there after you went back, or while nobody chose a key.
+- "Start the waits again" is in the menu of the block. Use it if a server of the zone was wrong for some time and
+  you do not trust the waits any more. The choice stays as it is.
+
+Each of the three starts every wait of the step again from zero. What an administrator stated about the step goes too.
+An account needs the same right as for "Change the key". For the key that signs the records alone, you can choose only
+until the new key signs. After that, start a new change.
+
+The form belongs to the step that you read. If it says "The step moved on. Read it again.", click "Show the step of
+now" and read the text again before you click the last button. If it says "It is not known yet if this was done.", click
+the same button again. This sends the same request, and the server never does it twice. If you close the form instead,
+the tab says that the end is not known. Open the form again to send the same request.
 
 ### The keys
 

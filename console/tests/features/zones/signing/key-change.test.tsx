@@ -123,7 +123,7 @@ test("a DS record that is not in the change keeps its section, and says which ke
   const section = await block()
   assert.equal((await screen.findAllByRole("heading", { name: words("zones.signing.ds.titleAdd") })).length, 1)
   assert.doesNotMatch(section.textContent ?? "", /parent zone|DS record/)
-  assert.equal(within(section).queryAllByRole("button").length, 0)
+  assert.equal(within(section).queryAllByRole("button", { name: steps("read") }).length, 0)
   page.unmount()
   open([changing({}, { ds: [waits(60485, NEW), waits(7, "7 13 2 DD", "servers")] })])
   await block()
@@ -201,7 +201,7 @@ test("with no look that counts, no step is the one of now and nothing can be cop
     const section = await block()
     assert.deepEqual(present(section), [], look)
     assert.equal(within(section).getAllByText(steps(key)).length, 1, look)
-    assert.equal(within(section).queryAllByRole("button").length, 0, look)
+    assert.equal(within(section).queryAllByRole("button", { name: steps("read") }).length, 0, look)
     assert.equal(copies(), 0, look)
     page.unmount()
   }

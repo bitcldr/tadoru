@@ -49,7 +49,7 @@ export const ZONE_KEY_START_WORDS: readonly (readonly [string, string])[] = [
   ["zones.signing.changeKey.failed", "This change failed. Look at the keys of the zone before you start again."],
   ["zones.signing.changeKey.lost", "The server cannot say how this ended. Read the log of the server."],
   ["zones.signing.changeKey.unknown", "It is not known yet if this was done."],
-  ["zones.signing.changeKey.unread", "The server cannot say if it kept this change."],
+  ["zones.signing.changeKey.unread", "The server cannot say if it kept this change. It can stand."],
   ["zones.signing.changeKey.again", '"Change the key" sends the same request again, and it never makes a second key.'],
   ["zones.signing.changeKey.forbidden", "Your account cannot change this key."],
 ]

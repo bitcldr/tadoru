@@ -3,7 +3,13 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Problem } from "../../../lib/api/problem.ts"
-import { readZoneSigning, signingRetryMs, startKeyChange, turnSigningOn } from "../../../lib/api/zone-signing.ts"
+import {
+  chooseKey,
+  readZoneSigning,
+  signingRetryMs,
+  startKeyChange,
+  turnSigningOn,
+} from "../../../lib/api/zone-signing.ts"
 import { json, stubFetch } from "../../helpers.ts"
 
 const BUSY: Problem = { type: "/problems/signing-busy", title: "Busy", status: 503, retry_after: 3 }
@@ -48,4 +54,19 @@ test("Change the key sends the body and the key to the route of the change, and 
   assert.equal(headers.get("idempotency-key"), "k1")
   assert.equal(headers.has("if-match"), false)
   assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), body)
+})
+
+test("a choice in a key change sends its body to the route of its goal, and no If-Match", async () => {
+  const body = { seen: "a".repeat(32), again: true }
+  for (const goal of ["finish", "cancel"] as const) {
+    const { calls, send } = stubFetch(() => json({ said: "Kept." }))
+    const result = await chooseKey("home", goal, body, { idempotencyKey: "k1" }, send)
+    assert.equal(result.ok, true)
+    assert.equal(calls[0]?.url, `/api/zones/home/signing/rollover/${goal}`)
+    const headers = new Headers(calls[0]?.init?.headers)
+    assert.equal(calls[0]?.init?.method, "POST")
+    assert.equal(headers.get("idempotency-key"), "k1")
+    assert.equal(headers.has("if-match"), false)
+    assert.deepEqual(JSON.parse(String(calls[0]?.init?.body)), body)
+  }
 })

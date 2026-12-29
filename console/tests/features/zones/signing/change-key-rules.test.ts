@@ -217,8 +217,8 @@ const ANSWERS: [string, Outcome, Shown, Shown][] = [
   [
     "outcome-unread",
     failed(500, "outcome-unread"),
-    again("The server cannot say if it kept this change."),
-    again("The server cannot say if it kept this change."),
+    again("The server cannot say if it kept this change. It can stand."),
+    again("The server cannot say if it kept this change. It can stand."),
   ],
   ["a body with no tag", saved({ words: "Next." }), again(), again()],
   ["an empty body", saved(null), again(), again()],

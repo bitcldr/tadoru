@@ -17,15 +17,22 @@ import type {
 } from "@/features/zones/signing/steps"
 import { textOf } from "@/lib/phrase"
 
-type KeyChangeProps = { change: KeyChangeView; busy: boolean; onRead: () => void }
+type KeyChangeProps = {
+  change: KeyChangeView
+  busy: boolean
+  onRead: () => void
+  // The menu beside the title, and what a person can choose under the steps.
+  menu?: React.ReactNode
+  children?: React.ReactNode
+}
 
 // The change of a key of the zone: which key comes and which one goes, the steps with the present one marked,
 // what that step waits for, and what a person changes at the parent zone.
-export function KeyChange({ change, busy, onRead }: KeyChangeProps) {
+export function KeyChange({ change, busy, onRead, menu, children }: KeyChangeProps) {
   const { t } = useTranslation()
   const { head, chosen, steps, lines, waits, missing, edits } = change
   return (
-    <PanelSection title={t("zones.signing.steps.title")} className="gap-4 text-sm">
+    <PanelSection title={t("zones.signing.steps.title")} aside={menu} className="gap-4 text-sm">
       <div className="flex flex-col gap-1">
         <p className="max-w-prose">{textOf(head, t)}</p>
         {chosen === null ? null : <p className="text-muted-foreground">{textOf(chosen, t)}</p>}
@@ -49,6 +56,7 @@ export function KeyChange({ change, busy, onRead }: KeyChangeProps) {
         </ul>
       )}
       {missing === null ? null : <Missing missing={missing} />}
+      {children}
     </PanelSection>
   )
 }

@@ -2,8 +2,10 @@
 // The client sends the forgery token. Tests give their own fetch as the last parameter.
 import { call, type Result } from "./client.ts"
 import {
+  cancelRollover,
   checkSigningOverride,
   decideSigningOverride,
+  finishRollover,
   show,
   startRollover,
   turnSigningOn as turnOn,
@@ -38,6 +40,8 @@ export type SigningTurnedOn = Gen.SigningTurnedOn
 export type SigningKeyOutcome = Gen.SigningKeyOutcome
 export type RolloverStartAsked = Gen.RolloverStartAsked
 export type RolloverStartedRow = Gen.RolloverStartedRow
+export type RolloverChoiceAsked = Gen.RolloverChoiceAsked
+export type RolloverSaidRow = Gen.RolloverSaidRow
 
 // The state of the signing of a zone, its public keys and its DS records.
 export function readZoneSigning(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<ZoneSigning>> {
@@ -68,6 +72,20 @@ export function startKeyChange(
   return call(
     startRollover({ path: { id }, body, headers: { "idempotency-key": idempotencyKey }, signal, fetch: send }),
   )
+}
+
+// Chooses the key that stays in a key change: the new one with `finish`, the old one with `cancel`. The mark `seen` of
+// the body is the step that the person saw, so the route takes no If-Match. With `again`, the goal of now stays and
+// each wait of the step starts again.
+export function chooseKey(
+  id: string,
+  goal: "finish" | "cancel",
+  body: RolloverChoiceAsked,
+  { idempotencyKey, signal }: KeyGuard,
+  send?: typeof fetch,
+): Promise<Result<RolloverSaidRow>> {
+  const choose = goal === "finish" ? finishRollover : cancelRollover
+  return call(choose({ path: { id }, body, headers: { "idempotency-key": idempotencyKey }, signal, fetch: send }))
 }
 
 // What stands at a held or signed name, and each way that an administrator can take. It changes nothing. Each

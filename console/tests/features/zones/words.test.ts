@@ -24,6 +24,7 @@ import { RECORD_FIELDS_WORDS } from "../../fixtures/words/record-fields.ts"
 import { REPLACE_AND_NOTES_WORDS } from "../../fixtures/words/replace-and-notes.ts"
 import { SECONDARY_CATALOG_WORDS } from "../../fixtures/words/secondary-catalog.ts"
 import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
+import { ZONE_KEY_CHOICE_WORDS } from "../../fixtures/words/zone-key-choice.ts"
 import { ZONE_KEY_START_WORDS } from "../../fixtures/words/zone-key-start.ts"
 import { ZONE_KEY_STEPS_WORDS } from "../../fixtures/words/zone-key-steps.ts"
 import { ZONE_KINDS_WORDS } from "../../fixtures/words/zone-kinds.ts"
@@ -197,7 +198,7 @@ test("each key of the table of dynamic updates has the text of the table", () =>
 })
 
 test("each key of the table of the tab Signing has the text of the table", () => {
-  const rows = [...ZONE_SIGNING_WORDS, ...ZONE_KEY_STEPS_WORDS, ...ZONE_KEY_START_WORDS]
+  const rows = [...ZONE_SIGNING_WORDS, ...ZONE_KEY_STEPS_WORDS, ...ZONE_KEY_START_WORDS, ...ZONE_KEY_CHOICE_WORDS]
   assert.ok(rows.length >= 70, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
@@ -221,6 +222,7 @@ test("no key is in two tables", () => {
     ...ZONE_SIGNING_WORDS,
     ...ZONE_KEY_STEPS_WORDS,
     ...ZONE_KEY_START_WORDS,
+    ...ZONE_KEY_CHOICE_WORDS,
   ]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
@@ -244,6 +246,7 @@ test("no key of the table is both a text and the parent of other keys", () => {
     ...ZONE_SIGNING_WORDS,
     ...ZONE_KEY_STEPS_WORDS,
     ...ZONE_KEY_START_WORDS,
+    ...ZONE_KEY_CHOICE_WORDS,
   ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)

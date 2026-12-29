@@ -11,6 +11,8 @@ import { type HeldStart, START_WORDS } from "@/features/zones/signing/change-key
 import { ChangeKey } from "@/features/zones/signing/change-key-drawer"
 import { canDecide, DECIDE_WORDS, type HeldDecision } from "@/features/zones/signing/decide"
 import { DecideDrawer } from "@/features/zones/signing/decide-drawer"
+import { CHOICE_WORDS, type HeldChoice, isChoiceClear, type KeyChoice } from "@/features/zones/signing/key-choice"
+import { ChoiceButtons, ChoiceForms, ChoiceMenu } from "@/features/zones/signing/key-choice-form"
 import { DsRecord } from "@/features/zones/signing/ds-record"
 import { signingDs } from "@/features/zones/signing/ds"
 import { KeyChange } from "@/features/zones/signing/key-change"
@@ -63,7 +65,7 @@ type SigningTabProps = {
 
 // The tab "Signing" of a primary zone: how far its signing is, what needs a look, its serials, its DS
 // records and its keys. Each account that can view the zone sees all of it. "Sign zone" and "Stop signing" are
-// there for one that can change the zone, and "Change the key" for one that can change that key. The page reads it when the tab opens.
+// there for one that can change the zone, and "Change the key" and the choice in a key change for one that can change that key. The page reads it when the tab opens.
 export function SigningTab({
   read,
   problem,
@@ -92,6 +94,10 @@ export function SigningTab({
   const [start, setStart] = useState<HeldStart | null>(null)
   useUnsaved(held === null && unsure === null ? 0 : 1, unsure === null ? UNKNOWN_WORDS : DECIDE_WORDS)
   useUnsaved(start === null ? 0 : 1, START_WORDS)
+  // The open form of a choice in a key change, and the last choice while nobody knows what became of it.
+  const [choice, setChoice] = useState<KeyChoice | null>(null)
+  const [chosen, setChosen] = useState<HeldChoice | null>(null)
+  useUnsaved(chosen === null ? 0 : 1, CHOICE_WORDS)
   if (read === null) {
     return problem !== null && !busy ? (
       <Failure problem={problem} onRetry={onRetry} busy={busy} />
@@ -116,6 +122,8 @@ export function SigningTab({
   }
   // The steps of the change say what became of the start.
   if (start !== null && signing.rollover !== undefined) setStart(null)
+  if (chosen !== null && isChoiceClear(chosen, signing)) setChosen(null)
+  const choices = { signing, context: { changes: writes, decides }, name, held: chosen }
   const action =
     changes && isStoppable(signing) ? (
       <Button
@@ -187,7 +195,18 @@ export function SigningTab({
           ))}
         </ul>
       )}
-      {change === null ? null : <KeyChange change={change} busy={busy} onRead={onRetry} />}
+      {change === null ? (
+        // With a key file that does not read, the block goes, and an unknown end still has its way back.
+        chosen === null ? null : (
+          <div className="flex flex-col gap-2 text-sm">
+            <ChoiceButtons {...choices} onChoose={setChoice} />
+          </div>
+        )
+      ) : (
+        <KeyChange change={change} busy={busy} onRead={onRetry} menu={<ChoiceMenu {...choices} onChoose={setChoice} />}>
+          <ChoiceButtons {...choices} onChoose={setChoice} />
+        </KeyChange>
+      )}
       {records.map((record) => (
         <DsRecord key={record.id} record={record} one={signing.ds.length === 1} />
       ))}
@@ -204,6 +223,16 @@ export function SigningTab({
           onHold={setStart}
         />
       </KeysTable>
+      <ChoiceForms
+        {...choices}
+        choice={choice}
+        onClose={() => setChoice(null)}
+        zone={zone}
+        reading={busy}
+        problem={problem}
+        onRead={onRetry}
+        onHold={setChosen}
+      />
       <SignDrawer
         open={signs}
         onClose={() => setSigns(false)}
