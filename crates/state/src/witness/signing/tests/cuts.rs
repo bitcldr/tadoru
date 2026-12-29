@@ -938,6 +938,9 @@ const DAMAGES: &[(&str, &str)] = &[
         "UPDATE signing_lists SET servers = '192.0.2.1:0'",
     ),
     ("signing_lists", "UPDATE signing_lists SET number = -1"),
+    ("signing_lists", "UPDATE signing_lists SET number = 0"),
+    // The counter of the full rows is at 13.
+    ("signing_lists", "UPDATE signing_lists SET number = 14"),
     ("signing_lists", "UPDATE signing_lists SET void = 2"),
     (
         "signing_targets",

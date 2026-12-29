@@ -337,13 +337,21 @@ fn fact_of(row: &Row<'_>) -> Result<SigningFact, StoreError> {
     })
 }
 
+/// The list in `row`, whose last column is the last number that the store gave.
 fn list_of(row: &Row<'_>) -> Result<StatedList, StoreError> {
     let (cells, apex) = Cells::of_apex(row, "signing_lists", 0)?;
     let text = cells.present(cells.text(1, lists::MAX_LIST)?)?;
+    let (number, last): (u64, u64) = (
+        cells.present(cells.number(2)?)?,
+        cells.present(cells.number(5)?)?,
+    );
+    if number == 0 || number > last {
+        return Err(cells.bad("a number that the store did not give"));
+    }
     Ok(StatedList {
         apex,
         servers: lists::servers_in(&text).ok_or_else(|| cells.bad("no list of servers"))?,
-        number: cells.present(cells.number(2)?)?,
+        number,
         at: cells.time(3)?,
         is_void: cells.flag(4)?,
     })
@@ -490,7 +498,10 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
     let lists = every(
         connection,
         ("signing_lists", MAX_SIGNED_ROWS),
-        &format!("SELECT {LISTS} FROM signing_lists ORDER BY apex"),
+        &format!(
+            "SELECT {LISTS}, (SELECT rollover_goal FROM store WHERE one = 1)
+                 FROM signing_lists ORDER BY apex"
+        ),
         list_of,
     )?;
     let decisions = every(

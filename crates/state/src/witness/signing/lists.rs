@@ -126,8 +126,8 @@ impl SerialWitness {
     }
 
     /// Mark the stated list `number` of `apex` as void, because a look saw that it does not hold, and say
-    /// whether this call wrote it. The row stays. A list that a person stated after that look has another
-    /// number, so it stands.
+    /// whether this call wrote it. The row stays. Another list that a person stated after that look has
+    /// another number, so it stands. The same list keeps its number, so this call marks it too.
     ///
     /// # Errors
     ///

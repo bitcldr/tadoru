@@ -66,7 +66,11 @@ impl Cut {
 
     /// The audit row of the person.
     fn asks(&self) {
-        let row = asked(&wire(APEX), OverrideWay::Serve);
+        self.asks_for(OverrideWay::Serve);
+    }
+
+    fn asks_for(&self, way: OverrideWay) {
+        let row = asked(&wire(APEX), way);
         let new = NewOverride {
             audit: row.audit,
             command: &row.command,
@@ -327,6 +331,51 @@ fn an_override_that_came_with_a_restore_ends_by_its_archive() {
             assert!(cut.is_held(), "{case}");
         }
     }
+}
+
+/// The archive of a backup has the receipt of a stated list and the row of its command with no end. After
+/// the restore the row ends as applied, and the list is gone. So its answer says that a restore ends the
+/// statement, and it does not say that the list counts.
+/// Breaks: the answer says that the list counts. The restore keeps the list, or the row ends as unknown.
+#[test]
+fn the_answer_to_a_stated_list_holds_after_a_restore() {
+    let cut = Cut::after_the_release(AUDIT);
+    assert_eq!(cut.start(), "serves");
+    cut.run(state::STATE_FILE, "DELETE FROM signing_overrides");
+    cut.asks_for(OverrideWay::StateList);
+    let store = cut.store();
+    let served = store.read_all().unwrap().signing.served_signed.remove(0);
+    let (command, apex) = (command(), wire(APEX));
+    let said = state::SaidStep {
+        command: &command,
+        audit: AUDIT,
+        apex: &apex,
+        zone_id: "example-test",
+        key_identity: served.key.unwrap(),
+        serial: served.brought.map(|brought| brought.serial),
+        goal: 0,
+    };
+    let basis = SigningBasis {
+        active: Some(cut.running().value()),
+        ..SigningBasis::default()
+    };
+    let servers = [std::net::SocketAddr::from(([192, 0, 2, 1], 53))];
+    store.state_list(&said, &servers, &basis, at(4)).unwrap();
+    drop(store);
+
+    let dir = &cut.fixture.dir;
+    let (_copy_dir, copy) = copy_of(dir);
+    let staged = tempfile::tempdir().unwrap();
+    staged_ledger(dir, staged.path()).close().unwrap();
+    let kept = state::state_file::RestoreWitness::Kept;
+    built_with(RESTORE, dir, staged.path(), Some(&copy), NOW + 5, kept);
+    cut.start();
+    assert_eq!(cut.store().read_all().unwrap().signing.lists, []);
+    let row = cut.row();
+    assert_eq!(row.state, AuditState::Applied);
+    let answer = row.result.unwrap();
+    assert!(answer.contains("or with a restore"), "{answer}");
+    assert!(!answer.contains("counts"), "{answer}");
 }
 
 /// Where the ledger or the witness fails after the publication, the zone serves, and a later pass of

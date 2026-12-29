@@ -225,13 +225,14 @@ fn a_ledger_of_version_32_keeps_each_value() {
 fn a_ledger_with_a_stated_list_is_not_for_a_build_of_version_33() {
     let (dir, path) = ledger_at_32();
     let connection = open(&path, Durability::Flush, &MIGRATIONS[..33]).unwrap();
-    let (kept, tables) = (rows(&connection), schema(&connection));
+    let (kept, before) = (rows(&connection), schema(&connection));
+    drop(connection);
+    let connection = open(&path, Durability::Flush, MIGRATIONS).unwrap();
+    assert_eq!(schema(&connection), before);
     drop(connection);
 
     let ledger = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(rows(&ledger.lock_for_tests()), kept);
-    let here = schema(&ledger.lock_for_tests());
-    assert!(tables.iter().all(|table| here.contains(table)));
     let name = command("list");
     let list = NewOverride {
         asked: OverrideWay::StateList,
