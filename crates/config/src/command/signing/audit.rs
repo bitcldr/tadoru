@@ -88,6 +88,13 @@ fn said_answer(row: &OverrideRow) -> Option<Cow<'static, str>> {
                 stated_in(&row.said)
             )));
         }
+        OverrideWay::StateList => {
+            return Some(Cow::Owned(format!(
+                "a person stated that {}. It counts until a look sees another server or a parent of the \
+                 zone, or until a person states another list",
+                stated_in(&row.said)
+            )));
+        }
         OverrideWay::Serve | OverrideWay::Leave | OverrideWay::Delete | OverrideWay::Resume => {
             return None;
         }

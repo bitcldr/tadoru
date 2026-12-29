@@ -28,6 +28,7 @@ mod decide;
 mod ends;
 mod holds;
 mod in_use;
+mod lists;
 mod looks;
 mod read;
 mod release;
@@ -42,6 +43,8 @@ pub(super) use ends::MIGRATION_10;
 pub use holds::{HoldCause, NewHold};
 pub(super) use in_use::MIGRATION_11;
 pub use in_use::{ActiveZsk, KeyBrought};
+pub(super) use lists::MIGRATION_14;
+pub use lists::StatedList;
 pub(super) use looks::MIGRATION_9;
 pub use looks::{
     ApexSeen, DsTtlSeen, LookWrite, ParentLook, RunningWait, SigningParent, SigningServer,
@@ -226,7 +229,7 @@ pub(super) const MIGRATION_8: &str = "
 ";
 
 /// The tables of the signing with their columns, for the check of the schema at a start.
-pub(super) const SCHEMA: [(&str, &str); 10] = [
+pub(super) const SCHEMA: [(&str, &str); 11] = [
     (
         "store",
         "last_restore, signing_lost, wait_revision, rollover_goal",
@@ -238,6 +241,7 @@ pub(super) const SCHEMA: [(&str, &str); 10] = [
     ("signing_servers", read::SERVERS),
     ("signing_rollovers", read::ROLLOVERS),
     ("signing_facts", read::FACTS),
+    ("signing_lists", read::LISTS),
     ("signing_decisions", read::DECISIONS),
     ("signing_targets", read::TARGETS),
 ];
@@ -841,6 +845,8 @@ pub struct SigningRows {
     /// What a person stated for the step of a rollover, in the order of the apex, the fact, the address
     /// and the port.
     pub facts: Vec<SigningFact>,
+    /// The servers of each apex that a person stated, the void ones too, in the order of the apex.
+    pub lists: Vec<StatedList>,
     /// Each decision, open or ended, in the order of its command.
     pub decisions: Vec<DecisionHead>,
     /// Each target that is owed or whose cleanup is left, of which an apex has one at most, and the

@@ -540,9 +540,16 @@ const ROWS_OF_12: &str = "
 /// What version 13 added: a statement about the parent that also covers its name servers.
 const ROWS_OF_13: &str = "UPDATE signing_facts SET names_servers = 1 WHERE fact = 'parent'";
 
+/// What version 14 added: a stated list of servers, and one that a look made void.
+const ROWS_OF_14: &str = "
+    INSERT INTO signing_lists (apex, servers, number, stated_at, void)
+        VALUES (x'046c65667400', '192.0.2.1:53 [2001:db8::1]:5353', 11, 52, 0),
+               (x'067369676e656400', '192.0.2.2:53', 12, 53, 1);
+";
+
 /// Write a row in each table of the signing, with a value in every column that can hold one.
 pub(crate) fn fill_signing(connection: &Connection) {
-    for rows in [ROWS_OF_11, ROWS_OF_12, ROWS_OF_13] {
+    for rows in [ROWS_OF_11, ROWS_OF_12, ROWS_OF_13, ROWS_OF_14] {
         connection
             .execute_batch(rows)
             .expect("the rows of the signing hold every rule of their tables");

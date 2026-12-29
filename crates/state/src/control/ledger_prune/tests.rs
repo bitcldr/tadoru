@@ -292,6 +292,11 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 34 {
+        connection
+            .execute_batch("UPDATE schema_parts SET version = 33 WHERE part = 'control';")
+            .unwrap();
+    }
     if version < 33 {
         // The overrides keep the later `CHECK`, which refuses no row of an older build.
         connection
@@ -934,7 +939,7 @@ fn a_build_before_24_refuses_a_ledger_of_this_build_and_changes_nothing() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 33,
+                found: 34,
                 known: 23,
                 ..
             })
@@ -962,7 +967,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 33,
+                found: 34,
                 known: 13,
                 ..
             })

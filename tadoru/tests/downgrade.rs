@@ -34,7 +34,7 @@ use dns_proto::{Class, Message, Name, Opcode, Question, RData, RecordType};
 const NEW: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The version of the part `serials` of the state file in this build.
-const SERIALS: i64 = 13;
+const SERIALS: i64 = 14;
 
 /// The version of the part `auth` of the state file in this build.
 const AUTH: i64 = 10;

@@ -21,8 +21,8 @@ use super::{
     MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID,
     NewRow, Permission, PermissionEvidence, RestoreId, RunningWait, SaidFact, ServedSigned,
     SignedFact, SigningDecision, SigningFact, SigningHold, SigningParent, SigningRollover,
-    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine,
-    TargetRollover, TargetRow, TargetState, WaitKind,
+    SigningRows, SigningServer, SigningTarget, SigningWait, StatedList, StoredTarget, TargetLine,
+    TargetRollover, TargetRow, TargetState, WaitKind, lists,
 };
 use crate::error::StoreError;
 use crate::witness::{apex_text, hex, read_failed};
@@ -38,6 +38,7 @@ pub(super) const SERVERS: &str = "apex, address, port, restore_id, proved_ms, bo
 pub(super) const ROLLOVERS: &str = "apex, name, choice, goal, since";
 pub(super) const FACTS: &str = "apex, fact, address, port, key_identity, serial, goal, number, \
                                 stated_at, names_servers";
+pub(super) const LISTS: &str = "apex, servers, number, stated_at, void";
 pub(super) const DECISIONS: &str = "command, kind, restore_id, revision, revision_before, \
                                     decided_at, result, problem, ended_at, made";
 pub(super) const TARGETS: &str = "command, apex, name, zone_id, base_serial, base_digest, \
@@ -336,6 +337,18 @@ fn fact_of(row: &Row<'_>) -> Result<SigningFact, StoreError> {
     })
 }
 
+fn list_of(row: &Row<'_>) -> Result<StatedList, StoreError> {
+    let (cells, apex) = Cells::of_apex(row, "signing_lists", 0)?;
+    let text = cells.present(cells.text(1, lists::MAX_LIST)?)?;
+    Ok(StatedList {
+        apex,
+        servers: lists::servers_in(&text).ok_or_else(|| cells.bad("no list of servers"))?,
+        number: cells.present(cells.number(2)?)?,
+        at: cells.time(3)?,
+        is_void: cells.flag(4)?,
+    })
+}
+
 /// What a person stated about the rollover of `apex`.
 pub(super) fn facts(connection: &Connection, apex: &[u8]) -> Result<Vec<SigningFact>, StoreError> {
     every_of(
@@ -474,6 +487,12 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
         &format!("SELECT {FACTS} FROM signing_facts ORDER BY apex, fact, address, port"),
         fact_of,
     )?;
+    let lists = every(
+        connection,
+        ("signing_lists", MAX_SIGNED_ROWS),
+        &format!("SELECT {LISTS} FROM signing_lists ORDER BY apex"),
+        list_of,
+    )?;
     let decisions = every(
         connection,
         ("signing_decisions", MAX_DECISIONS),
@@ -561,6 +580,7 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             servers,
             rollovers,
             facts,
+            lists,
             decisions,
             targets,
             ended,

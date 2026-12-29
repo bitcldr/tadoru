@@ -660,13 +660,17 @@ fn the_receipt_of_what_a_person_said_comes_in_with_its_row() {
     const PARENT: SaidFact = SaidFact::Parent {
         names_servers: false,
     };
-    use OverrideWay::{CancelRollover, Delete, Finish, Leave, Serve, StateParent, StateServer};
+    use OverrideWay::{
+        CancelRollover, Delete, Finish, Leave, Serve, StateList, StateParent, StateServer,
+    };
     let server = SaidFact::Server(std::net::SocketAddr::from(([192, 0, 2, 1], 53)));
-    let says: [(OverrideWay, Result<GoalChoice, SaidFact>); 4] = [
-        (Finish, Ok(GoalChoice::Finish)),
-        (CancelRollover, Ok(GoalChoice::Cancel)),
-        (StateServer, Err(server)),
-        (StateParent, Err(PARENT)),
+    // `None` is a list of servers.
+    let says: [(OverrideWay, Option<Result<GoalChoice, SaidFact>>); 5] = [
+        (Finish, Some(Ok(GoalChoice::Finish))),
+        (CancelRollover, Some(Ok(GoalChoice::Cancel))),
+        (StateServer, Some(Err(server))),
+        (StateParent, Some(Err(PARENT))),
+        (StateList, None),
     ];
     let own = |way| ("c", "a.test", way, [3; 16]);
     for (way, says) in says {
@@ -695,8 +699,12 @@ fn the_receipt_of_what_a_person_said_comes_in_with_its_row() {
                 goal: 0,
             };
             match says {
-                Ok(choice) => copy.choose_goal(&said, choice, &now, AT).unwrap(),
-                Err(fact) => copy.state_fact(&said, fact, &now, AT).unwrap(),
+                Some(Ok(choice)) => copy.choose_goal(&said, choice, &now, AT).unwrap(),
+                Some(Err(fact)) => copy.state_fact(&said, fact, &now, AT).unwrap(),
+                None => {
+                    let servers = [std::net::SocketAddr::from(([192, 0, 2, 1], 53))];
+                    copy.state_list(&said, &servers, &now, AT).unwrap()
+                }
             };
             let (_ledger_dir, ledger) = ledger();
             asks(&ledger, name, &apex(at), asked, audit);
@@ -706,6 +714,7 @@ fn the_receipt_of_what_a_person_said_comes_in_with_its_row() {
             merged_with(&local, &copy, &ledger, &restore, LATER);
             let held = rows(&local);
             assert_eq!((held.rollovers, held.facts), (vec![], vec![]), "{case}");
+            assert_eq!(held.lists, [], "{case}");
             let receipt = local.decision(&command).unwrap();
             assert_eq!(receipt.is_some(), fits, "{case}");
             if let Some(receipt) = receipt {

@@ -1158,6 +1158,7 @@ fn settled(
             for delete in [
                 "DELETE FROM signing_parent WHERE apex = ?1",
                 "DELETE FROM signing_servers WHERE apex = ?1",
+                "DELETE FROM signing_lists WHERE apex = ?1",
             ] {
                 done(transaction.execute(delete, params![target.apex]))?;
             }

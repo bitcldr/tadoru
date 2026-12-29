@@ -60,7 +60,8 @@ const fn names(way: OverrideWay) -> (&'static str, &'static str) {
         | OverrideWay::Finish
         | OverrideWay::CancelRollover
         | OverrideWay::StateServer
-        | OverrideWay::StateParent => ("serve", "--serve"),
+        | OverrideWay::StateParent
+        | OverrideWay::StateList => ("serve", "--serve"),
     }
 }
 

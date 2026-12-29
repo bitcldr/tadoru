@@ -33,7 +33,7 @@ fn seen() -> PermissionEvidence {
 }
 
 /// The end of signing of the zone of `name`, which goes on unsigned at `serial`.
-fn ends(name: &str, on: BaseRow, serial: u32) -> SigningTarget {
+pub(super) fn ends(name: &str, on: BaseRow, serial: u32) -> SigningTarget {
     SigningTarget {
         frames: Some(frames(4)),
         end: Some(end_at(5)),

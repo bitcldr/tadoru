@@ -115,6 +115,36 @@ fn a_cut_of_a_settle_leaves_all_of_it_or_none() {
     }
 }
 
+/// The list that a person stated and its receipt, cut at each frame of the log: a start finds both of
+/// them or none. A command that comes again after a cut with none of them keeps the list.
+/// Break: the receipt goes in after the list, in a write of its own.
+#[test]
+fn a_cut_of_a_stated_list_leaves_the_list_with_its_receipt_or_none() {
+    let (dir, store) = store();
+    super::restore::sign(&store, "a.test");
+    folded(dir.path());
+    let (name, command) = (apex("a.test"), command("list"));
+    let says = super::rollovers::said(&command, &name, 0);
+    let servers = [std::net::SocketAddr::from(([192, 0, 2, 1], 53))];
+    let states =
+        |store: &SerialWitness| store.state_list(&says, &servers, &basis(store, AFTER), AT);
+    states(&store).unwrap();
+    let after = dump(&store.lock());
+    let mut found = [0, 0];
+    for image in images(dir.path()) {
+        let store = SerialWitness::open(image.path()).unwrap();
+        let has_list = !rows(&store).lists.is_empty();
+        let has_receipt = store.decision(&command).unwrap().is_some();
+        assert_eq!(has_list, has_receipt, "a part of the write");
+        found[usize::from(has_list)] += 1;
+        if !has_list {
+            states(&store).unwrap();
+        }
+        assert_eq!(dump(&store.lock()), after);
+    }
+    assert!(found.iter().all(|count| *count > 0), "{found:?}");
+}
+
 /// A whole state file with the ledger, and the part `serials` at `version` with a row, as a start of
 /// an older build left it.
 fn older_root(version: u32) -> tempfile::TempDir {
@@ -168,7 +198,7 @@ fn older_part(connection: &Connection, path: &Path, version: u32) {
     }
 }
 
-/// What a build of version 8 to 12 left: an end of signing whose cleanup is left, one that ended with
+/// What a build of version 8 to 13 left: an end of signing whose cleanup is left, one that ended with
 /// its key file missing, and one with an ended decision that a restore ended.
 const OLD_DECISIONS: &str = "
     INSERT INTO signing_decisions (command, kind, decided_at, result, problem, ended_at)
@@ -283,7 +313,7 @@ fn is_migrated(store: &SerialWitness, version: u32) {
 /// the facts of the signing lost.
 #[test]
 fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
-    for version in 1..=12 {
+    for version in 1..=13 {
         let root = older_root(version);
         let mut opened = state_file::open_at_start(root.path(), &mut |_| {}).unwrap();
         let control = opened.control().unwrap();
@@ -368,6 +398,7 @@ mod a_cut_of_the_step_leaves_a_whole_version {
         from_version_10: 10;
         from_version_11: 11;
         from_version_12: 12;
+        from_version_13: 13;
     }
 
     /// Break: no test from the version before the newest.
@@ -408,6 +439,7 @@ fn cut_of_the_steps(from: u32) {
             9 | 10 => assert_eq!((objects, columns, of_keys), (8, 2, 0)),
             11 => assert_eq!((objects, columns, of_keys), (8, 2, 4)),
             12 | 13 => assert_eq!((objects, columns, of_keys), (10, 2, 4)),
+            14 => assert_eq!((objects, columns, of_keys), (11, 2, 4)),
             other => panic!("version {other}"),
         }
         let made = one("SELECT COUNT(*) FROM pragma_table_info('signing_targets')
@@ -433,7 +465,7 @@ fn cut_of_the_steps(from: u32) {
         assert_eq!(at(&store, "a.test"), Some((1, 5, 1)));
         is_migrated(&store, from);
     }
-    let expected: Vec<i64> = (i64::from(from)..=13).collect();
+    let expected: Vec<i64> = (i64::from(from)..=14).collect();
     assert_eq!(found.into_iter().collect::<Vec<_>>(), expected);
 }
 
@@ -544,11 +576,11 @@ fn a_part_of_version_11_keeps_each_value() {
     }
 }
 
-/// A build that knows the steps up to 8, 9, 10, 11 or 12 refuses the part and changes no octet of the file.
+/// A build that knows the steps up to 8 to 13 refuses the part and changes no octet of the file.
 /// Break: put the tables into an older step, and the older build takes the file.
 #[test]
 fn an_older_build_refuses_the_part_and_changes_nothing() {
-    for known in [8, 9, 10, 11, 12] {
+    for known in 8..=13 {
         let (dir, store) = store();
         fill_signing(&store.lock());
         folded(dir.path());
@@ -559,7 +591,7 @@ fn an_older_build_refuses_the_part_and_changes_nothing() {
         let open = part::open_part(dir.path(), Part::Serials, steps, part::Busy::Handled).err();
         for refused in [read_only, open] {
             let Some(StoreError::PartFromTheFuture {
-                found: 13,
+                found: 14,
                 known: says,
                 ..
             }) = refused
@@ -620,6 +652,10 @@ fn rules_hold(connection: &Connection, name: &str) {
         "UPDATE signing_facts SET number = 0",
         "UPDATE signing_facts SET names_servers = 1 WHERE fact = 'server'",
         "UPDATE signing_facts SET names_servers = 2 WHERE fact = 'parent'",
+        "UPDATE signing_lists SET servers = ''",
+        "UPDATE signing_lists SET servers = printf('%4097s', '')",
+        "UPDATE signing_lists SET number = 0",
+        "UPDATE signing_lists SET void = 2",
         "UPDATE signing_targets SET rollover = 'other'",
         "UPDATE signing_targets SET ready_key = zeroblob(31) WHERE rollover = 'end'",
         "UPDATE signing_targets SET rollover = 'start' WHERE rollover = 'end'",
@@ -667,7 +703,7 @@ fn every_copy_of_the_part_keeps_the_full_rows_and_their_rules() {
         let (dir, store) = store();
         fill_signing(&store.lock());
         let rows = dump(&store.lock());
-        assert_eq!(rows.len(), 1 + 1 + 1 + 2 + 2 + 3 + 4 + 5 + 1 + 2);
+        assert_eq!(rows.len(), 1 + 1 + 1 + 2 + 2 + 3 + 4 + 5 + 1 + 2 + 2);
         drop(store);
         (dir, rows)
     };
@@ -889,6 +925,20 @@ const DAMAGES: &[(&str, &str)] = &[
         "signing_facts",
         "UPDATE signing_facts SET names_servers = 2 WHERE fact = 'parent'",
     ),
+    (
+        "signing_lists",
+        "UPDATE signing_lists SET servers = '192.0.2.1'",
+    ),
+    (
+        "signing_lists",
+        "UPDATE signing_lists SET servers = '192.0.2.2:53 192.0.2.1:53'",
+    ),
+    (
+        "signing_lists",
+        "UPDATE signing_lists SET servers = '192.0.2.1:0'",
+    ),
+    ("signing_lists", "UPDATE signing_lists SET number = -1"),
+    ("signing_lists", "UPDATE signing_lists SET void = 2"),
     (
         "signing_targets",
         "UPDATE signing_targets SET rollover = 'start', ready_key = zeroblob(32)",

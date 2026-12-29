@@ -196,10 +196,10 @@ and a salvage. Nothing in this build signs a zone, so they stay empty. An archiv
 [The serial witness](backup.md#the-serial-witness) says what a restore does with them.
 
 The tables for signing came with version 8 of the part. Version 9 adds the tables `signing_parent` and
-`signing_servers`, and columns to three of the older tables. Versions 10 to 13 change the tables for signing again.
-The first start of this build brings the part to version 13 and changes no row of another table. A build that knows
-only an older version of the part then refuses that state file. The way back to that build is an archive that it made,
-restored into an empty state root.
+`signing_servers`, and columns to three of the older tables. Versions 10 to 13 change the tables for signing again,
+and version 14 adds the table `signing_lists`. The first start of this build brings the part to version 14 and changes
+no row of another table. A build that knows only an older version of the part then refuses that state file. The way
+back to that build is an archive that it made, restored into an empty state root.
 
 A damaged part `serials` has the effect of a lost one. A start makes a new state file with the part made again with
 the mark of a lost history, and moves the damaged file aside as `state.sqlite.damaged`. The accounts are copied
@@ -255,6 +255,7 @@ runs.
 | `signing_servers` | One address and port that a parent named for a signed zone, with the wait since the parent last named it | Keeps a name server that a parent named, so the server does not forget it too early | Until its wait ends after the parent no longer names it, or until the signing of the zone ends. At most 64 addresses for one zone and 100,000 rows |
 | `signing_rollovers` | One apex whose key is being replaced: whether the replacement finishes or is canceled, the number of that goal, and since when | Tells the server where the replacement goes, also after a restart | Until the zone gets another key file, its signing ends, or a restore runs. One for each signed zone, at most 100,000 rows |
 | `signing_facts` | One statement of a person about one step of a replacement of a key: that the server at an address is current, or that the parent names one key alone, and whether that also covers the name servers that the parent names. The key file, the serial and the goal of that step, the number of the statement and its time | Lets a person speak for a server that the server cannot ask | Until the zone gets another key file, its signing ends, or a restore runs. A new goal and a statement about a later step also delete it. At most 65 statements for one zone and 100,000 rows |
+| `signing_lists` | One apex whose servers a person stated, for a zone that no parent zone names: each address with its port, the number of the statement, its time, and whether a later look found that the list is wrong | Lets a person name the servers of a zone where the server cannot ask a parent for them | Until the signing of the zone ends or a restore runs. Another list takes its place. At most 64 addresses for one zone, and 100,000 rows |
 | `signing_decisions` | One decision about signed zones: the id of its command, its kind, the revision, how it ended, and for one that a restore ended, whether its change was made | Lets a start finish what a crash cut | Until the ledger or the audit row holds its result. At most 1,000 rows |
 | `signing_targets` | One zone of a decision: the row of `witness` before and after it, what the zone needs, the end of its journal, whether it is done, why a key file stayed, whether it starts or ends a replacement of a key, and the digest of the key that no longer waits for its first DS record | Tells a start which zones of a decision still wait | Goes with its decision. At most 100,000 rows |
 | `query_log_store` | One row: the random id of the store of the query log, when the part was made, and whether it was made again after a loss | Tells the store of the query log from one made again                                               | One row, forever                                                                                                                |
@@ -280,8 +281,9 @@ restores none of it.
 
 A change of the signing keys of a zone that the server makes for itself has the origin `signing`, with the id of the
 zone. No request can set that origin, and the row stays. Version 32 of the part brings it. A build that knows only an
-older version refuses the state file, so no older build reads such a row. Version 33 makes room for what a person
-says of a rollover of a key that the parent zone names. This build writes no such row yet.
+older version refuses the state file, so no older build reads such a row. Version 33 makes room for what a person says
+of a rollover of a key that the parent zone names. Version 34 changes no table. From it on, such a row can also say
+that a person stated the servers of a zone. This build writes no such row yet.
 
 | Table                    | What one row stores                                                                                   | Why it exists                                                                                       | How long a row stays                                                                              |
 | ------------------------ | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |

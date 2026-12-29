@@ -91,6 +91,7 @@ impl Store {
                     "signing_servers",
                     "signing_rollovers",
                     "signing_facts",
+                    "signing_lists",
                     "signing_holds",
                     "served_signed",
                     "commands",

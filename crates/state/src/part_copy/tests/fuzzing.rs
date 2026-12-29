@@ -188,6 +188,7 @@ fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
         ("signing_servers", 2),
         ("signing_rollovers", 1),
         ("signing_facts", 2),
+        ("signing_lists", 2),
         ("signing_decisions", 4),
         ("signing_targets", 6),
     ] {
@@ -210,7 +211,7 @@ fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
         "{found:?}"
     );
     let (result, copy) = copied(dir.path(), &path, Part::Serials, Source::Alone);
-    assert_eq!(result.unwrap().rows, 23);
+    assert_eq!(result.unwrap().rows, 25);
     let (_, rows) = crate::state_file::witness_rows_read(&copy)
         .unwrap()
         .unwrap();

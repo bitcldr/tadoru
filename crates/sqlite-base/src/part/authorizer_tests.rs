@@ -79,6 +79,7 @@ const TABLES: [(Part, &[&str]); 5] = [
             "signing_parent",
             "signing_rollovers",
             "signing_facts",
+            "signing_lists",
             "signing_holds",
             "served_signed",
         ],

@@ -115,8 +115,7 @@ pub(super) const MIGRATION_31: &str = "
 /// Migration 33 of the ledger. SQLite changes no `CHECK` in place, so the table of the overrides is
 /// built again, with the words of a rollover of a key. Each row keeps its `rowid`, because the pages
 /// of the audit go by it. `signing_cleared` names this table by its name, so it stays as it is.
-/// No build writes `state-list` yet. The part that first writes it adds a step with no change of a
-/// table, so that a build which does not read the word refuses the ledger.
+/// No build of version 33 writes or reads `state-list`: [`MIGRATION_34`] brings that word.
 ///
 /// The copy runs with `ignore_check_constraints` on. A row that damage or a hand edit made against a
 /// `CHECK` then comes across as it is, and it does not stop the start of a server that ran with it.
@@ -165,6 +164,12 @@ pub(super) const MIGRATION_33: &str = "
     CREATE INDEX signing_overrides_by_apex ON signing_overrides (apex, received_at, audit);
 ";
 
+/// Migration 34 of the ledger. It changes no table. It says that a row can ask for
+/// [`OverrideWay::StateList`], a word that an older build does not read, so that build refuses the ledger.
+pub(super) const MIGRATION_34: &str = "
+    -- An override can be `state-list`.
+";
+
 /// The ends of the signing of the apex `?1` that no applied `resume` of it clears, in the order of
 /// their ids. An end at `unknown` counts, because nothing proves that the DS record of the parent is
 /// gone. A name that a damaged ledger gives to another row clears nothing.
@@ -201,6 +206,8 @@ pub enum OverrideWay {
     StateServer,
     /// State that the parent names the staying key alone, where nothing proves it.
     StateParent,
+    /// State which servers have a zone that no parent delegates. Its first ledger is the one of version 34.
+    StateList,
 }
 
 impl OverrideWay {
@@ -215,6 +222,7 @@ impl OverrideWay {
             Self::CancelRollover => "cancel-rollover",
             Self::StateServer => "state-server",
             Self::StateParent => "state-parent",
+            Self::StateList => "state-list",
         }
     }
 
@@ -228,6 +236,7 @@ impl OverrideWay {
             "cancel-rollover" => Some(Self::CancelRollover),
             "state-server" => Some(Self::StateServer),
             "state-parent" => Some(Self::StateParent),
+            "state-list" => Some(Self::StateList),
             _ => None,
         }
     }

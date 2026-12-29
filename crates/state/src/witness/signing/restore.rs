@@ -347,6 +347,7 @@ fn carries_out(head: &DecisionHead, stored: &StoredTarget, row: &OverrideRow) ->
                 | OverrideWay::CancelRollover
                 | OverrideWay::StateServer
                 | OverrideWay::StateParent
+                | OverrideWay::StateList
         ),
         DecisionKind::Keys => false,
     };
@@ -529,6 +530,9 @@ pub(in crate::witness) fn restored(
     // Every wait begins again, a person chooses and states again, and nothing that was decided before
     // goes on. None of the archive comes in.
     rollovers::every_step_ended(transaction)?;
+    transaction
+        .execute("DELETE FROM signing_lists", [])
+        .map_err(failed)?;
     let mut ended = Vec::new();
     for head in here.decisions.iter().filter(|head| head.end.is_none()) {
         let made = was_made(transaction, head, restore.ran.node)?;

@@ -395,7 +395,7 @@ fn a_ledger_of_version_25_keeps_its_rows() {
             refused,
             StoreError::PartFromTheFuture {
                 part: "control",
-                found: 33,
+                found: 34,
                 known: 25,
                 ..
             }

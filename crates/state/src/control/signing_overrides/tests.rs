@@ -349,7 +349,7 @@ fn a_ledger_of_version_24_gets_the_table() {
             refused,
             StoreError::PartFromTheFuture {
                 part: "control",
-                found: 33,
+                found: 34,
                 known: 24,
                 ..
             }

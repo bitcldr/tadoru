@@ -552,6 +552,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 33,
         statements: signing_overrides::MIGRATION_33,
     },
+    // A row of the overrides can say that a person stated the servers of a zone.
+    Migration {
+        version: 34,
+        statements: signing_overrides::MIGRATION_34,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index

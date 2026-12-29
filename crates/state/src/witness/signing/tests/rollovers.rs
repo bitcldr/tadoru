@@ -498,7 +498,7 @@ const PARENT_AND_SERVERS: SaidFact = SaidFact::Parent {
 };
 
 /// What a person says about the step of [`sign`], under the command `name`.
-fn said<'a>(command: &'a CommandId, at: &'a [u8], goal: u64) -> SaidStep<'a> {
+pub(super) fn said<'a>(command: &'a CommandId, at: &'a [u8], goal: u64) -> SaidStep<'a> {
     SaidStep {
         command,
         audit: [3; 16],

@@ -350,7 +350,7 @@ fn may_state(
 
 /// Refuse where the person of `said` saw another step than the one that stands, or where something else
 /// is under way at its apex.
-fn may_say(
+pub(super) fn may_say(
     transaction: &Transaction<'_>,
     said: &SaidStep<'_>,
     basis: &SigningBasis,
@@ -399,7 +399,7 @@ pub(super) fn goal_of(connection: &Connection, apex: &[u8]) -> Result<u64, Store
 }
 
 /// Write the receipt of `said`: a decision that is written ended.
-fn receipt(
+pub(super) fn receipt(
     transaction: &Transaction<'_>,
     said: &SaidStep<'_>,
     basis: &SigningBasis,
@@ -446,8 +446,8 @@ fn receipt(
     decide::within_limits(transaction)
 }
 
-/// The next number of a goal or of a stated fact. The store gives none twice.
-fn next_number(transaction: &Transaction<'_>) -> Result<u64, StoreError> {
+/// The next number of a goal, of a stated fact or of a stated list. The store gives none twice.
+pub(super) fn next_number(transaction: &Transaction<'_>) -> Result<u64, StoreError> {
     transaction
         .query_row(
             "UPDATE store SET rollover_goal = rollover_goal + 1 RETURNING rollover_goal",

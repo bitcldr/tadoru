@@ -75,7 +75,8 @@ impl OverrideAction {
             | OverrideWay::Finish
             | OverrideWay::CancelRollover
             | OverrideWay::StateServer
-            | OverrideWay::StateParent => None,
+            | OverrideWay::StateParent
+            | OverrideWay::StateList => None,
         }
     }
 

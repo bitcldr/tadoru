@@ -3,11 +3,12 @@
 use super::*;
 
 /// What a person says of a rollover.
-const OF_A_ROLLOVER: [OverrideWay; 4] = [
+const OF_A_ROLLOVER: [OverrideWay; 5] = [
     OverrideWay::Finish,
     OverrideWay::CancelRollover,
     OverrideWay::StateServer,
     OverrideWay::StateParent,
+    OverrideWay::StateList,
 ];
 
 /// Each word of a rollover goes in and reads back. It has the one open row of its apex, as each other
@@ -48,7 +49,7 @@ fn each_word_of_a_rollover_is_an_override_of_its_own() {
     }
 }
 
-/// The table takes the words of this build and the one of a stated list of servers, and no other.
+/// The table takes the words of this build, and no other.
 /// Break: the table has no list of words.
 #[test]
 fn the_table_takes_only_the_words_that_it_lists() {
@@ -62,7 +63,7 @@ fn the_table_takes_only_the_words_that_it_lists() {
             [word],
         )
     };
-    let known = ["serve", "leave", "delete", "resume", "state-list"];
+    let known = ["serve", "leave", "delete", "resume"];
     for word in known
         .into_iter()
         .chain(OF_A_ROLLOVER.map(OverrideWay::word))
@@ -206,7 +207,7 @@ fn a_ledger_of_version_32_keeps_each_value() {
             refused,
             StoreError::PartFromTheFuture {
                 part: "control",
-                found: 33,
+                found: 34,
                 known: 32,
                 ..
             }
@@ -214,6 +215,46 @@ fn a_ledger_of_version_32_keeps_each_value() {
         "{refused:?}"
     );
     assert_eq!(dump(&Connection::open(&path).unwrap()), after);
+}
+
+/// A ledger at version 33 opens here with each row and each table as it was, and it takes a stated list
+/// then. A build that knows 33 refuses the ledger after that, so it never meets a word that it does not
+/// read.
+/// Breaks: the step is left out, and the older build takes the ledger. The step changes a table.
+#[test]
+fn a_ledger_with_a_stated_list_is_not_for_a_build_of_version_33() {
+    let (dir, path) = ledger_at_32();
+    let connection = open(&path, Durability::Flush, &MIGRATIONS[..33]).unwrap();
+    let (kept, tables) = (rows(&connection), schema(&connection));
+    drop(connection);
+
+    let ledger = crate::state_file::testing::control(dir.path()).unwrap();
+    assert_eq!(rows(&ledger.lock_for_tests()), kept);
+    let here = schema(&ledger.lock_for_tests());
+    assert!(tables.iter().all(|table| here.contains(table)));
+    let name = command("list");
+    let list = NewOverride {
+        asked: OverrideWay::StateList,
+        ..new(&name, 4, APEX)
+    };
+    ledger
+        .end_override(&list, OverrideEnd::Applied("done"), AT)
+        .unwrap();
+    drop(ledger);
+
+    let refused = open(&path, Durability::Flush, &MIGRATIONS[..33]).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::PartFromTheFuture {
+                part: "control",
+                found: 34,
+                known: 33,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
 }
 
 /// A row that damage made against a `CHECK` comes across the step as it is, and the ledger opens. Each

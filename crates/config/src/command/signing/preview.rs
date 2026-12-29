@@ -563,7 +563,8 @@ impl Stands {
             OverrideWay::Finish
             | OverrideWay::CancelRollover
             | OverrideWay::StateServer
-            | OverrideWay::StateParent => Err(String::from("a word on a rollover ends nothing")),
+            | OverrideWay::StateParent
+            | OverrideWay::StateList => Err(String::from("a word on a rollover ends nothing")),
         }
     }
 

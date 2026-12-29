@@ -85,7 +85,7 @@ pub use signing::{
     PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning, RestoredSigning, RestsOn,
     RunningWait, SaidFact, SaidStep, ServedKey, ServedSigned, Settled, SignedFact, SignedServe,
     SigningBasis, SigningDecision, SigningFact, SigningHold, SigningParent, SigningRelease,
-    SigningRollover, SigningRows, SigningServer, SigningTarget, SigningWait, StepRests,
+    SigningRollover, SigningRows, SigningServer, SigningTarget, SigningWait, StatedList, StepRests,
     StoredTarget, TargetLine, TargetRollover, TargetRow, TargetState, WaitKind,
     settle_restored_overrides,
 };
@@ -217,6 +217,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 13,
         statements: signing::MIGRATION_13,
+    },
+    // The servers of a zone that no parent delegates, as a person stated them.
+    Migration {
+        version: 14,
+        statements: signing::MIGRATION_14,
     },
 ];
 
