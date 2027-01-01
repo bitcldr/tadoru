@@ -1,5 +1,5 @@
 // The words of the status icon of the overview: the summary of healthSummary, a pure function,
-// and the keys of its states. health-status.test.tsx renders the icon and its popup.
+// and the keys of its states. health-status-icon.test.tsx renders the icon and its popup.
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
