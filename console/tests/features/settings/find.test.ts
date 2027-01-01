@@ -64,7 +64,7 @@ test("the ids of a setting and of its row and section", () => {
 
 // The mark is a rule of app/globals.css, which happy-dom does not apply, so the test reads the style
 // sheet: it holds two sources together, the timer of the form and the fade of the style sheet.
-// find.test.tsx holds that the form acts on ?setting= and that the settings routes keep it.
+// find-view.test.tsx holds that the form acts on ?setting= and that the settings routes keep it.
 test("the mark of the style sheet lasts as long as the timer of the form", () => {
   const css = readFileSync(join(ROOT, "app/globals.css"), "utf8")
   assert.match(css, new RegExp(`\\[data-found\\] \\{\\s*animation: found-fade ${MARK_MILLISECONDS / 1000}s`))

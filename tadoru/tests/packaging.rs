@@ -4002,6 +4002,20 @@ fn each_console_entry_is_in_or_out_of_the_image() {
     }
 }
 
+/// The TypeScript of the console names no single file: the context of the image leaves the tests
+/// out, and a named file that is not there stops the build of the console. Break: put `files` with a
+/// test into `console/tsconfig.json`.
+#[test]
+fn the_typescript_of_the_console_names_no_file_that_the_image_leaves_out() {
+    let read =
+        std::fs::read_to_string(root().join("console/tsconfig.json")).expect("tsconfig.json");
+    assert!(read.contains("\"include\""), "{read}");
+    assert!(
+        !read.contains("\"files\""),
+        "console/tsconfig.json names single files"
+    );
+}
+
 /// Each rule that lets in more than one plain entry of the console source is refused, and so is
 /// a rule before `console/*`. The control is the rule of this repository.
 #[test]
