@@ -1,5 +1,5 @@
 // What the update check found, as the part of the popup of the status icon: lib/update.ts, and
-// its words. The rendered part is in tests/features/overview/health-status.test.tsx. A test that
+// its words. The rendered part is in tests/features/overview/health-status-icon.test.tsx. A test that
 // reads a time sets the zone to UTC itself, so the time reads the same on every machine.
 import assert from "node:assert/strict"
 import { test } from "node:test"
