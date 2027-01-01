@@ -252,6 +252,11 @@ jobs:
         with:
           tool: cargo-nextest@0.9.152
 
+      # A test reads the whole lock file with no network, also the packages of other systems. A build
+      # downloads only those of this one, and the cache can be older than the lock file.
+      - name: cargo fetch
+        run: cargo fetch --locked
+
       - name: cargo nextest archive
         run: cargo nextest archive --workspace --archive-file tests.tar.zst
 
