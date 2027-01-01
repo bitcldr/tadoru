@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acme"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "arc-swap",
  "file-io",
@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "dns-proto"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "thiserror",
 ]
@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "file-io"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "rustix",
  "thiserror",
@@ -663,7 +663,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "outbound"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "base64",
  "tadoru-core",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "tadoru-core"
-version = "0.1.0-alpha.9"
+version = "0.1.0-alpha.10"
 dependencies = [
  "argon2",
  "dns-proto",

@@ -701,6 +701,9 @@ fn the_rolls_never_make_more_segment_files_than_the_most() {
         send_spread(&run, next, 100, NOW + 1_000);
         next += 100;
         run.step(FLUSH_EVERY);
+        // The writer rolls between two frames alone. A send that does not wait for it gives a slow
+        // machine all the rows in a few large frames, which fill fewer files than the most.
+        idle(&run);
     }
     assert!(most.load(Ordering::Acquire) <= 8);
     assert_eq!(account.usage().segments, 8);
