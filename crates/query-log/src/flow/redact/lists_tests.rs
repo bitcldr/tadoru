@@ -540,6 +540,24 @@ fn the_lists_wait_for_a_backup_with_no_try() {
     }
 }
 
+/// Step the clock by a tenth of a second until the job of `run` ended its step 4, and let the writer
+/// end the turns of each step before the next one. A clock that runs ahead of a slow writer lets
+/// it end step 4 and close the day at once, with no moment for the test between the two.
+fn step_to_the_end_of_step_4(run: &Run) {
+    let began = std::time::Instant::now();
+    while !super::fault_tests::job_file(run).is_some_and(|job| months_done(run, &job)) {
+        assert!(
+            began.elapsed() < PATIENCE,
+            "the end of step 4: not within {PATIENCE:?}"
+        );
+        run.step(Duration::from_millis(100));
+        let now = run.clock.mono();
+        until("the turn of the writer at the step", || {
+            run.clock.writer_waits() >= now
+        });
+    }
+}
+
 /// After step 4, `rollups.lock` does not open: a folder takes its name. The day of [`DAY1`]
 /// cannot close, so the pass of the daily lists counts a try of each look, with no wait for a
 /// close that cannot come. Break: a pass that waits for the close of the day counts no try, and
@@ -548,7 +566,7 @@ fn the_lists_wait_for_a_backup_with_no_try() {
 fn a_lock_of_the_month_files_that_does_not_open_counts_a_try_of_the_lists() {
     let run = before_midnight();
     purge_across_midnight(&run, || {}, || {});
-    step_until_job(&run, "the end of step 4", |job| months_done(&run, job));
+    step_to_the_end_of_step_4(&run);
     let lock = run.telemetry().join(crate::backup::ROLLUPS_LOCK);
     let _ = std::fs::remove_file(&lock);
     std::fs::create_dir(&lock).unwrap();
