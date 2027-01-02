@@ -19,6 +19,11 @@ The pages are in five groups:
 | Tools    | Search lists, DNS client                                    |
 | Settings | DNS, This node, Blocking, Accounts, Sign-in, Secrets, Audit |
 
+Each group shows its pages when you open the console for the first time. To close a group, click its
+name. To open it again, click the name again. The console keeps your closed groups in this browser
+for a year after your last change. If you go to a page of a closed group, for example from the
+search, the group opens.
+
 The sidebar marks the page that is open. Only an administrator sees Accounts, Sign-in and Secrets. An operator
 sees every other page. A viewer does not see Server log, Shared keys and DNS client.
 
@@ -71,10 +76,11 @@ On a wide screen, you can fold the sidebar to a narrow row of icons, so the page
 You can also press Ctrl+B, or Cmd+B on a Mac. The console keeps your choice for 7 days after your
 last change.
 
-The folded sidebar shows the Tadoru mark, the icon of each page, the icon of "Help" and the first
-letter of your user name. The page that is open keeps its gray mark. To see the name of a page,
-put the pointer on its icon, or move to it with the Tab key. Click an icon to open its page.
-Click the letter to open the user menu.
+The folded sidebar shows the Tadoru mark, the icon of each group, the icons of "Help" and
+"Feedback", and the first letter of your user name. The group of the page that is open keeps its
+gray mark. To see the name of a group, put the pointer on its icon, or move to it with the Tab key.
+Click the icon of a group to open a menu of its pages, then click a page. Click the letter to open
+the user menu.
 
 On a narrow screen, such as a phone, the sidebar is hidden. Click the sidebar button to open it
 over the page. Click a page, or press Escape, to close it.
@@ -230,14 +236,18 @@ record, is a button that shows the current choice. To change it, do one of these
 
 Escape closes the list with no change, and the focus goes back to the button.
 
-## Help
+## Help and feedback
 
-"Help", low in the sidebar above the user menu, opens the Tadoru site,
-<https://tadorudns.com/>, in a new tab. The console stays open in its own tab, with your changes.
+Two links are at the bottom of the sidebar, above the user menu. Each one opens in a new tab. The
+console stays open in its own tab, with your changes.
+
+- "Help" opens the Tadoru site, <https://tadorudns.com/>.
+- "Feedback" opens the discussions of the project on GitHub,
+  <https://github.com/bitcldr/tadoru/discussions>. You can ask a question there, or share an idea.
 
 ## The user menu
 
-The user menu is at the bottom of the sidebar, above the version line. Its button shows your
+The user menu is at the bottom of the sidebar. Its button shows your
 user name and your role: "Administrator", "Operator", "Viewer" or "Limited". When the sidebar is folded, the
 button shows the first letter of your user name. Click it to open the menu. Its top shows your name and
 your role again, and when your session ends, such as "Logged in until 16:32". Then:
@@ -250,16 +260,12 @@ your role again, and when your session ends, such as "Logged in until 16:32". Th
 
 ## The version
 
-The sidebar ends with one line under the user menu, in gray type that is smaller than the rest
-of the sidebar. The line gives the version of the Tadoru server, for example "Version 0.1.0
-(build c1847881)". The build is the first 8 characters of the commit that the server was built
-from. Give both to report a problem. An older server does not give its version, and the line is
-empty.
+The version of the Tadoru server is beside the name "Tadoru" at the top of the sidebar, in small gray
+type, for example "0.1.0". Put the pointer on it to see the build too: "Version 0.1.0 (build c1847881)".
+The build is the first 8 characters of the commit that the server was built from. Give both to
+report a problem. An older server does not give its version, and nothing shows there.
 
-"Check for updates" is a switch of the This node page. While it is on and the check finds a newer
-release, the badge "New" shows at the end of the line. Rest the pointer on it to read which one, for
-example "Version 1.2.0 is out". Click it to open the page of the release on GitHub in a new tab.
-When you fold the sidebar, the line hides. On a phone, open the sidebar, and it is the last line.
+When you fold the sidebar, the version hides. On a phone, open the sidebar to see it.
 
 ## A newer release
 

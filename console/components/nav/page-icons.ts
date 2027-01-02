@@ -1,9 +1,11 @@
 import {
+  RiBroadcastLine,
   RiComputerLine,
   RiDashboardLine,
   RiDatabase2Line,
   RiFileSearchLine,
   RiFileList3Line,
+  RiFilter3Line,
   RiForbidLine,
   RiGlobalLine,
   RiHistoryLine,
@@ -12,15 +14,18 @@ import {
   RiLockLine,
   RiLoginBoxLine,
   RiNodeTree,
+  RiPulseLine,
   RiQuestionAnswerLine,
   RiServerLine,
+  RiSettings3Line,
   RiShieldLine,
   RiTeamLine,
   RiTerminalBoxLine,
+  RiToolsLine,
   type RemixiconComponentType,
 } from "@remixicon/react"
 
-import type { PagePath } from "@/lib/navigation"
+import type { GroupLabel, PagePath } from "@/lib/navigation"
 
 // The icon of each page, by path, for the sidebar and every other place that
 // names a page with its icon, such as the welcome panel of the login page.
@@ -45,4 +50,13 @@ export const PAGE_ICONS: Record<PagePath, RemixiconComponentType> = {
   "/settings/sign-in/": RiLoginBoxLine,
   "/settings/secrets/": RiLockLine,
   "/settings/audit/": RiHistoryLine,
+}
+
+// The icon of each group of the sidebar, by its label.
+export const GROUP_ICONS: Record<GroupLabel, RemixiconComponentType> = {
+  "nav.monitor": RiPulseLine,
+  "nav.filter": RiFilter3Line,
+  "nav.serve": RiBroadcastLine,
+  "nav.tools": RiToolsLine,
+  "nav.settings": RiSettings3Line,
 }

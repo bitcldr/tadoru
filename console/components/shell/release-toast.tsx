@@ -15,7 +15,7 @@ export const RELEASE_TOAST_MS = 10_000
 // A toast that names a newer release of Tadoru once for each release in this tab, with the link to
 // its release notes. It draws nothing itself. The frame mounts it with the top bar, inside a
 // session, because GET /api/info is not open. It reads the same query as the name of the node and
-// the version line, so it adds no read. A failed check that keeps a newer release gives the toast
+// the version, so it adds no read. A failed check that keeps a newer release gives the toast
 // too. The sidebar line and the popup still name a release whose toast this tab showed.
 export function ReleaseToast() {
   const { t } = useTranslation()

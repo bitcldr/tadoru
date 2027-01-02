@@ -3,37 +3,37 @@ import { useEffect } from "react"
 import { Trans, useTranslation } from "react-i18next"
 
 import { NavLink } from "@/components/nav/link"
-import { PAGE_ICONS } from "@/components/nav/page-icons"
 import {
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar"
-import { isCurrentItem, isCurrentPage, visibleNavigation } from "@/lib/navigation"
+import { isCurrentPage } from "@/lib/navigation"
 import type { Session } from "@/lib/session/store"
+import { cn } from "@/lib/utils"
 
-import { HelpLink } from "./help-link"
 import { LogoMark } from "./logo"
+import { NavGroups } from "./nav-groups"
+import { OutsideLinks } from "./outside-links"
 import { UserMenu } from "./user-menu"
-import { VersionLine } from "./version-line"
+import { NAME_ROOM, ReleaseBadge, useNewerRelease, Version } from "./version"
 
-// The sidebar: the name of the console and its tagline at the top, the
-// groups and pages that the account can see, the link to the help low in the
-// list, and the user menu and the version in the footer. Under the version,
-// the line of a newer release is last. It is the inset sidebar of shadcn:
+// The sidebar: the name of the console with the version of the server and its tagline at the top, the
+// groups and pages that the account can see, and in the footer the links to the
+// help and the feedback, and the user menu. The footer does not
+// scroll, so the two links stay beside the user on a short window too. It is the inset sidebar of shadcn:
 // it sits on the gray of the sidebar, and the page sits beside it in a
 // rounded panel (SidebarInset in dashboard-frame.tsx). On a wide screen it
 // folds to a rail of icons (collapsible="icon"): the mark, the icon of each
-// page with its name in a tooltip, the icon of the help and the first letter
-// of the user. The group labels, the version and the line of a release hide.
+// group with a menu of its pages, the icons of the two links and the first
+// letter of the user. The version hides.
 // On a narrow screen it opens as a sheet, and a move to a page closes the
 // sheet.
 // The leave guard asks before a move while the page holds changes that are
@@ -43,6 +43,7 @@ export function ShellSidebar({ session }: { session: Session }) {
   const pathname = useLocation({ select: (location) => location.pathname })
   const { isMobile, setOpenMobile } = useSidebar()
   const router = useRouter()
+  const release = useNewerRelease()
 
   // On a phone the sidebar is a sheet. It closes after each move of the
   // router to another address. A move that the leave guard stops does not
@@ -75,7 +76,10 @@ export function ShellSidebar({ session }: { session: Session }) {
                 <LogoMark className="size-6!" />
               </span>
               <span className="grid flex-1 text-left leading-tight">
-                <span className="truncate font-semibold">{t("app.name")}</span>
+                <span className={cn("flex min-w-0 items-baseline gap-1.5", release && NAME_ROOM)}>
+                  <span className="font-semibold">{t("app.name")}</span>
+                  <Version />
+                </span>
                 <span className="text-muted-foreground truncate text-xs">
                   {/* The word in Japanese carries its language, so a screen
                       reader says it right, and the browser picks a Japanese
@@ -84,64 +88,22 @@ export function ShellSidebar({ session }: { session: Session }) {
                 </span>
               </span>
             </SidebarMenuButton>
+            {release ? <ReleaseBadge latest={release.latest} url={release.url} /> : null}
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>
       {/* The folded rail can be taller than a short window. The primitive
           clips it there, so the list scrolls, and each icon stays in reach. */}
       <SidebarContent className="group-data-[collapsible=icon]:overflow-y-auto">
-        {visibleNavigation(session).map((group) => (
-          <SidebarGroup key={group.label}>
-            {/* On the rail, the label fades out and slides up over the icon
-                above it. It takes no pointer there, so a click on the lower
-                half of that icon reaches its link. A screen reader still
-                reads the name of the group. */}
-            <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none">
-              {t(group.label)}
-            </SidebarGroupLabel>
-            <SidebarGroupContent>
-              <SidebarMenu>
-                {group.items.map((item) => {
-                  const current = isCurrentItem(item, pathname)
-                  const Icon = PAGE_ICONS[item.path]
-                  return (
-                    <SidebarMenuItem key={item.path}>
-                      <SidebarMenuButton
-                        isActive={current}
-                        tooltip={t(item.label)}
-                        render={
-                          <NavLink
-                            to={item.path}
-                            resetScroll={!isCurrentPage(item.path, pathname)}
-                            onClick={() => closeOnSamePage(item.path)}
-                            aria-current={current ? (isCurrentPage(item.path, pathname) ? "page" : "true") : undefined}
-                          />
-                        }
-                      >
-                        <Icon aria-hidden="true" />
-                        <span>{t(item.label)}</span>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  )
-                })}
-              </SidebarMenu>
-            </SidebarGroupContent>
-          </SidebarGroup>
-        ))}
-        {/* The secondary group: links that are not pages of the console.
-            mt-auto keeps it at the bottom of the list, above the footer. */}
-        <SidebarGroup className="mt-auto">
+        <SidebarGroup>
           <SidebarGroupContent>
-            <HelpLink />
+            <NavGroups session={session} pathname={pathname} onSamePage={closeOnSamePage} />
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      {/* The version of the server comes under the user menu, apart from
-          "Help", as the last line of the sidebar, with the badge of a newer
-          release at its end. The folded rail hides the line. */}
       <SidebarFooter>
+        <OutsideLinks />
         <UserMenu session={session} />
-        <VersionLine />
       </SidebarFooter>
     </Sidebar>
   )

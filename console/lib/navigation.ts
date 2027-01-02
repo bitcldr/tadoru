@@ -98,6 +98,9 @@ export const navigation = [
 // icons of the sidebar, needs one entry for each page.
 export type PagePath = (typeof navigation)[number]["items"][number]["path"]
 
+// The label of each group, for a record keyed by it, such as the icons of the groups.
+export type GroupLabel = (typeof navigation)[number]["label"]
+
 const groups: readonly NavigationGroup<PagePath>[] = navigation
 
 function has(session: Session | null, need: Need): boolean {

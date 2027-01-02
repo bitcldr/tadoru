@@ -1,5 +1,5 @@
-// The version of the server, from GET /api/info, for the line under "Help" in
-// the sidebar.
+// The version of the server, from GET /api/info, with its build, for the title
+// of the version at the top of the sidebar.
 
 import type { Info } from "./api/info.ts"
 import type { Phrase } from "./phrase.ts"

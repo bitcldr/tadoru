@@ -12,16 +12,17 @@ import { afterEach, test } from "vitest"
 import { DashboardFrame } from "@/components/shell/dashboard-frame"
 import { EnrollGate } from "@/features/accounts/must-enroll"
 import { keys } from "@/lib/api/keys"
-import { HELP_URL } from "@/lib/help"
+import { FEEDBACK_URL, HELP_URL } from "@/lib/help"
 
 import { json } from "../../helpers.ts"
 import { callsTo, renderPage, serve } from "../../render-page.tsx"
 
 let net: ReturnType<typeof serve> = { calls: [] }
 
-// The cookie of the primitive, cleared after each test.
+// The cookie of the primitive and that of the closed groups, cleared after each test.
 const clearCookie = () => {
   document.cookie = "sidebar_state=; path=/; max-age=0"
+  document.cookie = "sidebar_closed=; path=/; max-age=0"
 }
 afterEach(clearCookie)
 
@@ -46,6 +47,7 @@ async function renderFrame(place = { route: "queries", at: "/queries/" }, info =
 const sidebar = () => document.querySelector('[data-slot="sidebar"]')
 const stateOf = () => `${sidebar()?.getAttribute("data-state")} ${sidebar()?.getAttribute("data-collapsible")}`
 const toggle = () => screen.getByRole("button", { name: "Sidebar" })
+const group = (name: string) => within(sidebar() as HTMLElement).getByRole("button", { name })
 const link = (name: string) => within(sidebar() as HTMLElement).getByRole("link", { name })
 
 test("on a wide screen the button of the top bar folds the sidebar to icons, and says its state", async () => {
@@ -64,36 +66,65 @@ test("the folded rail keeps its links in reach: none is inert, and a tall rail s
   await renderFrame()
   await user.click(toggle())
   assert.equal(document.querySelector("[inert]") === null, true, "an element is inert")
-  assert.equal(link("Query log").closest("[inert]") === null, true)
+  assert.equal(group("Monitor").closest("[inert]") === null, true)
   const content = document.querySelector('[data-slot="sidebar-content"]')
   assert.equal(content?.classList.contains("group-data-[collapsible=icon]:overflow-y-auto"), true)
 })
 
-// The primitive slides the label of a group up over the icon above it, and fades it out. The
-// label takes no pointer there, so a click on that icon reaches its link. A screen reader still
-// reads the name of the group.
-test("on the rail, a faded group label lets a click through, and stays for a screen reader", async () => {
+const GROUPS = ["Monitor", "Filter", "Serve", "Tools", "Settings"]
+const openGroups = () => GROUPS.filter((name) => group(name).getAttribute("aria-expanded") === "true")
+
+test("each group starts open, and each of its pages has an icon", async () => {
   await renderFrame()
-  const labels = [...document.querySelectorAll('[data-slot="sidebar-group-label"]')]
-  assert.equal(labels.length > 3, true, `${labels.length} labels`)
-  for (const label of labels) {
-    const names = label.classList
-    const wanted = [
-      "group-data-[collapsible=icon]:-mt-8",
-      "group-data-[collapsible=icon]:opacity-0",
-      "group-data-[collapsible=icon]:pointer-events-none",
-    ]
-    assert.deepEqual(
-      wanted.filter((name) => !names.contains(name)),
-      [],
-      label.textContent ?? "",
-    )
-    assert.deepEqual(
-      ["invisible", "hidden", "sr-only"].filter((name) => names.contains(name)),
-      [],
-      label.textContent ?? "",
-    )
-  }
+  assert.deepEqual(openGroups(), GROUPS)
+  const pages = [...document.querySelectorAll('[data-slot="sidebar-menu-sub-button"]')]
+  assert.equal(pages.length, 18)
+  assert.deepEqual(
+    pages.filter((page) => page.querySelector('svg[aria-hidden="true"]') === null).map((page) => page.textContent),
+    [],
+  )
+})
+
+test("a closed group hides its pages, and stays closed in a new frame", async () => {
+  const user = userEvent.setup()
+  const first = await renderFrame()
+  await user.click(group("Filter"))
+  await waitFor(() =>
+    assert.equal(within(sidebar() as HTMLElement).queryByRole("link", { name: "Rules" }) === null, true),
+  )
+  first.unmount()
+  await renderFrame()
+  assert.deepEqual(openGroups(), ["Monitor", "Serve", "Tools", "Settings"])
+  await user.click(group("Filter"))
+  assert.deepEqual(openGroups(), GROUPS)
+  assert.equal(document.cookie.includes("filter"), false, document.cookie)
+})
+
+test("the group of the current page stays closed after a reload, and a move into a closed group opens it", async () => {
+  const user = userEvent.setup()
+  document.cookie = "sidebar_closed=monitor.serve; path=/"
+  // One route for both pages, so the frame stays over the move.
+  const { router } = await renderFrame({ route: "$page", at: "/queries/" })
+  assert.deepEqual(openGroups(), ["Filter", "Tools", "Settings"])
+  await user.click(group("Monitor"))
+  await router.navigate({ href: "/zones/" })
+  await waitFor(() => assert.deepEqual(openGroups(), GROUPS))
+  assert.equal(/monitor|serve/.test(document.cookie), false, document.cookie)
+})
+
+test("on the rail, a group is one icon with its name in a tooltip, and its menu opens a page", async () => {
+  const user = userEvent.setup()
+  await renderFrame()
+  await user.click(toggle())
+  assert.equal(within(sidebar() as HTMLElement).queryByRole("link", { name: "Rules" }) === null, true)
+  await user.hover(group("Filter"))
+  await waitFor(() => assert.equal(document.querySelector('[data-slot="tooltip-content"]')?.textContent, "Filter"))
+  await user.click(group("Filter"))
+  const items = await screen.findAllByRole("menuitem")
+  assert.deepEqual(
+    items.map((item) => `${item.textContent} ${item.getAttribute("href")}`),
+    ["Blocklists /blocklists/", "Rules /rules/", "Devices /devices/"],
+  )
 })
 
 // The primitive gives the panel a left margin when the sidebar is collapsed. The frame takes it
@@ -119,13 +150,18 @@ test("the current page carries its mark for a screen reader, and the page of a c
   assert.equal(link("Zones").getAttribute("aria-current"), "true")
 })
 
-test("on the rail, a page and the help link give their name as a tooltip, and the help hears its new tab", async () => {
+test("on the rail, the help and the feedback give their name as a tooltip, and name their new tab", async () => {
   const user = userEvent.setup()
   await renderFrame()
   await user.click(toggle())
-  await user.hover(link("Query log"))
-  await waitFor(() => assert.equal(document.querySelector('[data-slot="tooltip-content"]')?.textContent, "Query log"))
-  await user.unhover(link("Query log"))
+  const feedback = link("Feedback (opens in a new tab)")
+  assert.equal(
+    `${feedback.getAttribute("href")} ${feedback.getAttribute("target")} ${feedback.getAttribute("rel")}`,
+    `${FEEDBACK_URL} _blank noopener noreferrer`,
+  )
+  await user.hover(feedback)
+  await waitFor(() => assert.equal(document.querySelector('[data-slot="tooltip-content"]')?.textContent, "Feedback"))
+  await user.unhover(feedback)
   const help = link("Help (opens in a new tab)")
   assert.equal(
     `${help.getAttribute("href")} ${help.getAttribute("target")} ${help.getAttribute("rel")}`,
@@ -139,73 +175,60 @@ test("on the rail, a page and the help link give their name as a tooltip, and th
   })
 })
 
-// The tooltip of a page mounts after its delay, also on an open sidebar, and the primitive keeps it
+// The tooltip of a link mounts after its delay, also on an open sidebar, and the primitive keeps it
 // hidden there. So the test waits for the mounted tooltip, and reads its hidden.
-test("the sidebar that is open mounts the tooltip of a page hidden", async () => {
+test("the sidebar that is open mounts the tooltip of a link hidden", async () => {
   const user = userEvent.setup()
   await renderFrame()
-  await user.hover(link("Query log"))
+  await user.hover(link("Help (opens in a new tab)"))
   await waitFor(() => {
     const tip = document.querySelector('[data-slot="tooltip-content"]')
-    assert.equal(tip?.textContent, "Query log")
+    assert.equal(tip?.textContent, "Help")
     assert.equal(tip?.hasAttribute("hidden"), true, "the tooltip shows")
   })
 })
 
+const header = () => document.querySelector('[data-slot="sidebar-header"]')
+const version = () => header()?.querySelector('[data-slot="version"]')
+
 // The version is fine print: small gray type at the weight of body text, with tabular figures,
-// smaller than the text-sm of the items of the sidebar. The folded rail hides it.
-test("the version ends the footer, under the user menu, in fine print that the rail hides", async () => {
-  await renderFrame()
-  const footer = document.querySelector('[data-slot="sidebar-footer"]')
-  await waitFor(() => assert.equal(footer?.lastElementChild?.textContent, "Version 0.1.0"))
-  const line = footer?.lastElementChild
-  assert.equal(
-    Boolean(line?.previousElementSibling?.querySelector('[aria-haspopup="menu"]')),
-    true,
-    "no user menu right above the version line",
-  )
+// smaller than the name beside it. It stays on one line, and its title holds the whole text.
+test("the version stands beside the name at the top, in fine print, with its build in the title", async () => {
+  await renderFrame(undefined, true, { ...INFO, build: "c1847881d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7" })
+  await waitFor(() => assert.equal(version()?.textContent, "0.1.0"))
+  assert.equal(version()?.previousElementSibling?.textContent, "Tadoru")
+  assert.equal(version()?.getAttribute("title"), "Version 0.1.0 (build c1847881)")
   assert.deepEqual(
-    ["text-muted-foreground", "text-xs", "font-normal", "tabular-nums", "group-data-[collapsible=icon]:hidden"].filter(
-      (name) => !line?.classList.contains(name),
+    ["text-muted-foreground", "text-[10px]", "font-normal", "tabular-nums", "truncate"].filter(
+      (name) => !version()?.classList.contains(name),
     ),
     [],
   )
-  assert.deepEqual(
-    ["text-sm", "text-base", "font-medium", "font-semibold", "font-bold"].filter((name) =>
-      line?.classList.contains(name),
-    ),
-    [],
-  )
-  // The version itself is smaller still and stays on one line, so a pre-release with its build
-  // fits the width of the sidebar; its title holds the whole text if it ends in an ellipsis.
-  const version = line?.querySelector('[data-slot="version"]')
-  assert.deepEqual(
-    ["text-[10px]", "truncate"].filter((name) => !version?.classList.contains(name)),
-    [],
-  )
-  assert.equal(version?.getAttribute("title"), "Version 0.1.0")
-  // The help link stands apart, alone in its group.
-  const helpGroup = link("Help (opens in a new tab)").closest('[data-slot="sidebar-group-content"]')
-  assert.equal(helpGroup?.querySelectorAll("a").length, 1)
 })
 
-test("the version line shows nothing after a failed read of GET /api/info", async () => {
+// The footer does not scroll, so the two links stay above the user menu on a short window too.
+test("the footer holds the help, the feedback and then the user menu", async () => {
+  await renderFrame()
+  const footer = document.querySelector('[data-slot="sidebar-footer"]')
+  assert.deepEqual(
+    [...(footer?.firstElementChild?.querySelectorAll("a") ?? [])].map((item) => item.textContent),
+    ["Help (opens in a new tab)", "Feedback (opens in a new tab)"],
+  )
+  assert.equal(footer?.childElementCount, 2)
+  assert.equal(Boolean(footer?.lastElementChild?.querySelector('[aria-haspopup="menu"]')), true)
+})
+
+test("the sidebar shows no version after a failed read of GET /api/info", async () => {
   const { queryClient } = await renderFrame(undefined, false)
   await waitFor(() => assert.equal(queryClient.getQueryState(keys.info)?.status, "error"))
-  const footer = document.querySelector('[data-slot="sidebar-footer"]')
-  assert.equal(footer?.lastElementChild?.textContent, "")
+  assert.equal((version() ?? null) === null, true)
 })
 
 // The name of the node of the top bar and the version share one query, so a page sends one read.
 test("the name of the node and the version share one read of GET /api/info", async () => {
   await renderFrame()
   await screen.findByRole("button", { name: "Node dns1" })
-  await waitFor(() =>
-    assert.equal(
-      document.querySelector('[data-slot="sidebar-footer"]')?.lastElementChild?.textContent,
-      "Version 0.1.0",
-    ),
-  )
+  await waitFor(() => assert.equal(version()?.textContent, "0.1.0"))
   assert.equal(callsTo(net.calls, "GET", "/api/info").length, 1)
 })
 
@@ -228,14 +251,12 @@ test("the fold goes to the cookie of the primitive, and a new frame reads it bac
   assert.equal(stateOf(), "collapsed icon")
 })
 
-// While the update check names a newer release, a badge at the end of the version line links to its
-// release notes. The line has the height of the badge with and without it, so the user menu never
-// moves, and no empty line takes room.
+// While the update check names a newer release, a badge at the end of the line of the name links to
+// its release notes. The name is a link too, so the badge stands beside it and not in it.
 const URL_120 = "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0"
 const CHECKED = 1_790_000_000
 const NEWER = { state: "ok", checked_at: CHECKED, latest: "1.2.0", newer: true, url: URL_120 }
-const versionLine = () => document.querySelector('[data-slot="sidebar-footer"]')?.lastElementChild
-const badge = () => versionLine()?.querySelector("a")
+const badge = () => header()?.querySelector(`a[href="${URL_120}"]`)
 
 for (const [name, update] of [
   ["a good check", NEWER],
@@ -250,11 +271,11 @@ for (const [name, update] of [
       return found
     })
     assert.equal(link.textContent, "New: Version 1.2.0 is out (opens in a new tab)")
-    assert.equal(link.previousElementSibling?.getAttribute("data-slot"), "version")
+    assert.equal(link.parentElement?.closest("a") === null, true, "the badge is inside a link")
+    assert.equal(version()?.parentElement?.classList.contains("pr-9"), true, "no room for the badge")
     assert.equal(link.getAttribute("href"), URL_120)
     assert.equal(link.getAttribute("target"), "_blank")
     assert.equal(link.getAttribute("rel"), "noopener noreferrer")
-    assert.deepEqual([link.classList.contains("h-4"), versionLine()?.classList.contains("min-h-4")], [true, true])
     await user.hover(link)
     await waitFor(() =>
       assert.equal(document.querySelector('[data-slot="tooltip-content"]')?.textContent, "Version 1.2.0 is out"),
@@ -268,16 +289,10 @@ for (const [name, update] of [
   ["a newer release with no latest", { ...NEWER, latest: undefined }],
   ["the check off", undefined],
 ] as const) {
-  test(`the version stands alone on its line, with no badge, for ${name}`, async () => {
+  test(`the version stands with no badge, for ${name}`, async () => {
     await renderFrame(undefined, true, { ...INFO, ...(update ? { update } : {}) })
-    await waitFor(() =>
-      assert.equal(
-        document.querySelector('[data-slot="sidebar-footer"]')?.textContent?.includes("Version 0.1.0"),
-        true,
-      ),
-    )
-    assert.equal((badge() ?? null) === null, true)
-    assert.equal(versionLine()?.childElementCount, 1)
-    assert.equal(versionLine()?.classList.contains("min-h-4"), true)
+    await waitFor(() => assert.equal(version()?.textContent, "0.1.0"))
+    assert.equal(header()?.querySelectorAll("a").length, 1)
+    assert.equal(version()?.parentElement?.classList.contains("pr-9"), false)
   })
 }

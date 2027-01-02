@@ -1,5 +1,5 @@
-// The version of the server, at the bottom of the footer of the sidebar, and
-// the line of a newer release under it: their words. Their place, their size
+// The version of the server, beside the name at the top of the sidebar, and
+// the badge of a newer release: their words. Their place, their size
 // and their read of GET /api/info are rendered tests in
 // tests/components/shell/sidebar.test.tsx.
 import assert from "node:assert/strict"
